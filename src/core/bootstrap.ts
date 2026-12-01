@@ -89,6 +89,11 @@ import {
   SLACK_COMMUNICATION_SCOPES,
   SLACK_PROVIDER_NAME,
 } from "./providers/slack/provider";
+import {
+  outlookProvider,
+  OUTLOOK_COMMUNICATION_SCOPES,
+  OUTLOOK_PROVIDER_NAME,
+} from "./providers/outlook/provider";
 
 import { metrifoxIdentityHandler } from "./providers/metrifox/identity-handler";
 import { metrifoxAgreementHandler } from "./providers/metrifox/agreement-handler";
@@ -119,6 +124,8 @@ import { gmailCommunicationHandler } from "./providers/gmail/communication-handl
 import { gmailFieldDiscovery } from "./providers/gmail/discovery";
 import { slackCommunicationHandler } from "./providers/slack/communication-handler";
 import { slackFieldDiscovery } from "./providers/slack/discovery";
+import { outlookCommunicationHandler } from "./providers/outlook/communication-handler";
+import { outlookFieldDiscovery } from "./providers/outlook/discovery";
 
 export const IDENTITY_FUNCTION = "identity";
 export const CATALOG_FUNCTION = "catalog";
@@ -158,6 +165,9 @@ export function bootstrap(): void {
   registerProvider(gmailProvider);
   // Slack is the same: a deployment-level OAuth app with user scopes only.
   registerProvider(slackProvider);
+  // Outlook is a deployment-level OAuth app as well; accepted account types
+  // are work/school and personal, with the authority defaulting to `common`.
+  registerProvider(outlookProvider);
   if (isMockEnabled()) registerProvider(mockProvider);
 
   // --- functions ---------------------------------------------------------
@@ -386,6 +396,7 @@ export function bootstrap(): void {
     scopesByProvider: scopeMap([
       [GMAIL_PROVIDER_NAME, GMAIL_COMMUNICATION_SCOPES],
       [SLACK_PROVIDER_NAME, SLACK_COMMUNICATION_SCOPES],
+      [OUTLOOK_PROVIDER_NAME, OUTLOOK_COMMUNICATION_SCOPES],
     ]),
   });
 
@@ -619,6 +630,19 @@ export function bootstrap(): void {
     COMMUNICATION_FUNCTION,
     SLACK_PROVIDER_NAME,
     slackFieldDiscovery
+  );
+
+  // Outlook communication. Address-matched like Gmail, but with a mandatory
+  // Sent Items pass so sent mail is not inferred from the sender address.
+  registerSyncHandler(
+    COMMUNICATION_FUNCTION,
+    OUTLOOK_PROVIDER_NAME,
+    outlookCommunicationHandler
+  );
+  registerFieldDiscovery(
+    COMMUNICATION_FUNCTION,
+    OUTLOOK_PROVIDER_NAME,
+    outlookFieldDiscovery
   );
 
   if (isMockEnabled()) {

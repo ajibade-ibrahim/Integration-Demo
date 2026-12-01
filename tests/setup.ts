@@ -72,6 +72,13 @@ process.env["SLACK_API_BASE"] = "https://slack.com/api";
 // it in `afterEach`, so a value here would mask a regression in the default.
 delete process.env["SLACK_CONVERSATION_MESSAGE_LIMIT"];
 
+// Outlook needs the same treatment as the providers above. `OUTLOOK_TENANT` is
+// load-bearing even for unit tests: the provider computes its authority at
+// module load, so a developer value would change the authorize/token URLs
+// before any test could override them.
+process.env["OUTLOOK_API_BASE"] = "https://graph.microsoft.com/v1.0";
+process.env["OUTLOOK_TENANT"] = "common";
+
 /*
  * Pin the communication window to its documented defaults.
  *

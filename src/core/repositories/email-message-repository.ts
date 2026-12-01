@@ -11,6 +11,8 @@ import { prisma } from "@/lib/prisma";
 import { ownedScope, pageWindow, type DataPageQuery } from "./data-page";
 import { readJsonArray } from "./json-column";
 
+const COMMUNICATION_FUNCTION = "communication";
+
 export interface EmailMessageParticipantView {
   id: string;
   role: string;
@@ -233,4 +235,27 @@ export async function pruneExpiredEmailMessages(
     where: { sentAt: { lt: cutoff } },
   });
   return result.count;
+}
+
+/**
+ * Clear this integration's emails and reset its communication watermark.
+ *
+ * Used when a reconnect points the same integration at a different mailbox:
+ * the stored messages belong to the previous account, and the fingerprint that
+ * justified the last complete pass no longer describes the data. Participants
+ * cascade from `EmailMessage`, so deleting messages is enough.
+ */
+export async function clearEmailMessageDataForIntegration(
+  integrationId: string
+): Promise<void> {
+  await prisma.$transaction(
+    async (tx) => {
+      await tx.emailMessage.deleteMany({ where: { integrationId } });
+      await tx.integrationFunction.updateMany({
+        where: { integrationId, functionName: COMMUNICATION_FUNCTION },
+        data: { lastCompleteSyncAt: null, syncFingerprint: null },
+      });
+    },
+    { timeout: 30_000 }
+  );
 }

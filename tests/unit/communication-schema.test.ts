@@ -68,6 +68,9 @@ describe("the communication schema split", () => {
     expect(getSyncHandler(COMMUNICATION_FUNCTION, "slack")?.objects).toEqual([
       "slackMessage",
     ]);
+    expect(getSyncHandler(COMMUNICATION_FUNCTION, "outlook")?.objects).toEqual([
+      "emailMessage",
+    ]);
     expect(
       schemasForFunction(COMMUNICATION_FUNCTION).map((schema) => schema.object)
     ).toEqual(["emailMessage", "slackMessage"]);

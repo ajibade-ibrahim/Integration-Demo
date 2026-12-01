@@ -44,6 +44,8 @@ import { gmailCommunicationDefaults } from "./gmail/defaults";
 import { GMAIL_PROVIDER_NAME } from "./gmail/provider";
 import { slackCommunicationDefaults } from "./slack/defaults";
 import { SLACK_PROVIDER_NAME } from "./slack/provider";
+import { outlookCommunicationDefaults } from "./outlook/defaults";
+import { OUTLOOK_PROVIDER_NAME } from "./outlook/provider";
 
 const DEFAULTS: Record<string, readonly FieldMappingRule[]> = {
   [`identity:${HUBSPOT_PROVIDER_NAME}`]: hubspotIdentityDefaults,
@@ -66,6 +68,7 @@ const DEFAULTS: Record<string, readonly FieldMappingRule[]> = {
   [`billing:${METRIFOX_PROVIDER_NAME}`]: metrifoxBillingDefaults,
   [`communication:${GMAIL_PROVIDER_NAME}`]: gmailCommunicationDefaults,
   [`communication:${SLACK_PROVIDER_NAME}`]: slackCommunicationDefaults,
+  [`communication:${OUTLOOK_PROVIDER_NAME}`]: outlookCommunicationDefaults,
 };
 
 export function defaultMappingsFor(

@@ -1,0 +1,39 @@
+/**
+ * Static Outlook field discovery.
+ *
+ * Graph exposes no message-schema endpoint for a mailbox body, and the raw
+ * record shape is produced entirely by `parseOutlookMessage`. Listing it
+ * statically is more accurate than sampling: a message without an HTML body
+ * should not make the HTML target disappear from the mapping editor.
+ */
+
+import type { TargetObject } from "../../types/common";
+import type {
+  DiscoveredFieldDef,
+  FieldDiscovery,
+  HandlerContext,
+} from "../../types/registry";
+
+export const OUTLOOK_MESSAGE_FIELDS: DiscoveredFieldDef[] = [
+  { path: "id", label: "Message ID", type: "string" },
+  { path: "threadId", label: "Conversation ID", type: "string" },
+  { path: "fromEmail", label: "From email", type: "string" },
+  { path: "fromName", label: "From name", type: "string" },
+  { path: "toEmailsCsv", label: "To addresses (comma-separated)", type: "string" },
+  { path: "ccEmailsCsv", label: "Cc addresses (comma-separated)", type: "string" },
+  { path: "subject", label: "Subject", type: "string" },
+  { path: "snippet", label: "Snippet", type: "string" },
+  { path: "bodyText", label: "Body (plain text)", type: "string" },
+  { path: "bodyHtml", label: "Body (HTML source)", type: "string" },
+  { path: "sentAtIso", label: "Sent at (ISO 8601)", type: "datetime" },
+  { path: "direction", label: "Direction (sent or received)", type: "string" },
+];
+
+export const outlookFieldDiscovery: FieldDiscovery = {
+  async discover(
+    _ctx: Omit<HandlerContext, "requestedSourcePaths">,
+    object: TargetObject
+  ): Promise<readonly DiscoveredFieldDef[]> {
+    return object === "emailMessage" ? [...OUTLOOK_MESSAGE_FIELDS] : [];
+  },
+};

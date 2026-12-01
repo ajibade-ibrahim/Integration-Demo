@@ -47,7 +47,10 @@ import {
   finalizeConnection,
 } from "../integrations/connection";
 import { clearSlackConversationDataForIntegration } from "../repositories/slack-conversation-mapping-repository";
+import { clearEmailMessageDataForIntegration } from "../repositories/email-message-repository";
 import { SLACK_PROVIDER_NAME } from "../providers/slack/provider";
+import { OUTLOOK_PROVIDER_NAME } from "../providers/outlook/provider";
+import type { ProviderMetadata } from "../types/registry";
 
 /** Refresh this far ahead of expiry so a sync never starts on a dying token. */
 export const REFRESH_LEEWAY_MS = 5 * 60 * 1000;
@@ -58,6 +61,48 @@ const TOKEN_EXCHANGE_TIMEOUT_MS = 30_000;
 export function redirectUriFor(providerName: string): string {
   const base = process.env["APP_BASE_URL"] ?? "http://localhost:3000";
   return `${base.replace(/\/$/, "")}/api/oauth/${providerName}/callback`;
+}
+
+/**
+ * Whether an Outlook reconnect now points at a different mailbox principal.
+ *
+ * `{tid}:{oid}` is preferred because it is immutable: a mailbox alias change
+ * must not delete stored mail. Only when either side lacks that pair does the
+ * comparison fall back to the address, and only when both sides name one. A
+ * credential that cannot prove a change must never clear data.
+ */
+export function outlookAccountChanged(
+  previous: ProviderMetadata,
+  next: ProviderMetadata
+): boolean {
+  const previousTenant = previous["tid"]?.trim();
+  const previousObject = previous["oid"]?.trim();
+  const nextTenant = next["tid"]?.trim();
+  const nextObject = next["oid"]?.trim();
+
+  if (
+    previousTenant !== undefined &&
+    previousTenant !== "" &&
+    previousObject !== undefined &&
+    previousObject !== "" &&
+    nextTenant !== undefined &&
+    nextTenant !== "" &&
+    nextObject !== undefined &&
+    nextObject !== ""
+  ) {
+    return `${previousTenant}:${previousObject}` !== `${nextTenant}:${nextObject}`;
+  }
+
+  const mailboxOf = (metadata: ProviderMetadata): string | undefined => {
+    const value = metadata["email"] ?? metadata["preferred_username"];
+    const normalized = value?.trim().toLowerCase();
+    return normalized === undefined || normalized === "" ? undefined : normalized;
+  };
+
+  const previousMailbox = mailboxOf(previous);
+  const nextMailbox = mailboxOf(next);
+  if (previousMailbox === undefined || nextMailbox === undefined) return false;
+  return previousMailbox !== nextMailbox;
 }
 
 // ---------------------------------------------------------------------------
@@ -340,6 +385,18 @@ async function completeReconnectCallback(
       if (workspaceChanged || authorizingUserChanged) {
         await clearSlackConversationDataForIntegration(integrationId);
       }
+    }
+
+    // An Outlook credential names one mailbox. Re-pointing the same
+    // integration at a different account leaves every stored message belonging
+    // to the previous one, so clear before the save for the same reason Slack
+    // does: a failed save must not leave stale data behind.
+    if (
+      provider.name === OUTLOOK_PROVIDER_NAME &&
+      stored !== undefined &&
+      outlookAccountChanged(stored.metadata, parsed.metadata)
+    ) {
+      await clearEmailMessageDataForIntegration(integrationId);
     }
 
     await saveToken({
