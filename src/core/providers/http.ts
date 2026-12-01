@@ -39,9 +39,20 @@ const MAX_INLINE_RATE_LIMIT_WAITS = 2;
 /** Enough of an error body to diagnose from, not enough to flood a log. */
 const MAX_BODY_CHARS = 500;
 
+export interface ProviderJsonOptions {
+  /**
+   * Headers to send alongside the credential for this request only.
+   *
+   * Microsoft Graph's `Prefer: IdType="ImmutableId"` is the motivating case:
+   * it must accompany every page request, but it is not part of the
+   * credential and must not be sent to unrelated provider endpoints.
+   */
+  readonly headers?: Record<string, string>;
+}
+
 export interface ProviderSession {
   /** GET a JSON document, applying the failure policy above. */
-  getJson(url: string): Promise<unknown>;
+  getJson(url: string, options?: ProviderJsonOptions): Promise<unknown>;
   /** Current provider metadata; may change if a refresh occurs mid-run. */
   readonly metadata: ProviderMetadata;
 }
@@ -134,7 +145,10 @@ export function createProviderSession(
   let accessToken = ctx.accessToken;
   let metadata: ProviderMetadata = ctx.metadata;
 
-  async function getJson(url: string): Promise<unknown> {
+  async function getJson(
+    url: string,
+    requestOptions: ProviderJsonOptions = {}
+  ): Promise<unknown> {
     let refreshed = false;
     let rateLimitWaits = 0;
 
@@ -144,6 +158,10 @@ export function createProviderSession(
         headers: {
           ...authHeaders(accessToken),
           Accept: "application/json",
+          // Last, because a provider-specific header the caller set must not be
+          // silently overwritten by the defaults above. Built inside the loop
+          // so every retry after a refresh or rate-limit wait carries it too.
+          ...requestOptions.headers,
         },
       });
 
