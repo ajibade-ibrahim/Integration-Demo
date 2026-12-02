@@ -11,9 +11,10 @@
  * failure this table exists to avoid. Primary is a convenience when the top
  * candidates agree; it is deliberately empty when they do not.
  *
- * Slack uses `matchAuthorContactsForCustomer` instead: the conversation mapping
- * already fixes the customer, and this only adds a best-effort contact for the
- * external author.
+ * Conversation-mapped providers (Slack, Teams) use
+ * `matchAuthorContactsForCustomer` instead: the conversation mapping already
+ * fixes the customer, and this only adds a best-effort contact for the external
+ * author.
  */
 
 import { isFreeEmailDomain } from "../identity/free-email-domains";
@@ -25,10 +26,10 @@ import {
   CUSTOMER_DOMAIN_RANK,
 } from "./known-parties";
 import type {
+  ConversationAuthorContactCandidate,
   EmailAttribution,
   EmailMessageRole,
   EmailParticipantCandidate,
-  SlackAuthorContactCandidate,
 } from "./types";
 
 export interface MessageAddresses {
@@ -224,7 +225,7 @@ export function matchAuthorContactsForCustomer(args: {
   knownParties: KnownParties;
   addresses: readonly string[];
   customerId: string;
-}): SlackAuthorContactCandidate[] {
+}): ConversationAuthorContactCandidate[] {
   const { knownParties, customerId } = args;
 
   return collectRoleCandidates(

@@ -20,8 +20,8 @@
 
 import { communicationConfig } from "../../communication/config";
 import type {
-  SlackConversationKind,
-  SlackConversationMemberSnapshot,
+  ConversationKind,
+  ConversationMemberSnapshot,
 } from "../../communication/types";
 import type { SessionContext } from "../http";
 import { asArray, asRecord, asString } from "../http";
@@ -29,7 +29,7 @@ import { SlackApiError, slackGet, SlackUserCache } from "./api";
 
 export interface ConversationDescriptor {
   conversationId: string;
-  conversationKind: SlackConversationKind;
+  conversationKind: ConversationKind;
   label: string;
   isPrivate: boolean;
   isMember: boolean;
@@ -97,7 +97,7 @@ export async function listConversationMembers(
   ctx: SessionContext,
   conversationId: string,
   users?: SlackUserCache
-): Promise<SlackConversationMemberSnapshot[] | undefined> {
+): Promise<ConversationMemberSnapshot[] | undefined> {
   try {
     const cache =
       users ??
@@ -107,14 +107,14 @@ export async function listConversationMembers(
       }));
 
     const memberIds = await memberIdsOf(ctx, conversationId);
-    const snapshot: SlackConversationMemberSnapshot[] = [];
+    const snapshot: ConversationMemberSnapshot[] = [];
 
     for (const id of memberIds) {
       const user = await cache.get(id);
       if (user === undefined || user.deleted || user.isBot) continue;
 
       snapshot.push({
-        slackUserId: user.id,
+        providerUserId: user.id,
         ...(user.name === undefined ? {} : { name: user.name }),
         ...(user.email === undefined ? {} : { email: user.email }),
         isExternal: cache.isExternal(user),
@@ -167,7 +167,7 @@ async function classify(
 
     return {
       conversationId,
-      conversationKind: "connect_dm",
+      conversationKind: "direct_chat",
       label: `DM with ${users.displayName(counterpart, counterpartId)}`,
       isPrivate: true,
       isMember: true,
@@ -194,7 +194,7 @@ async function classify(
 
     return {
       conversationId,
-      conversationKind: "group_dm",
+      conversationKind: "group_chat",
       label: groupLabel(names),
       isPrivate: true,
       isMember: true,

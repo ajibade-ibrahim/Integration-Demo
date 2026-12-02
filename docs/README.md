@@ -70,6 +70,8 @@ system.
 | **Stigg** | Billing | Paste a server API key | Customers, catalog, subscriptions |
 | **Gmail** | Email | Sign in and approve access | Mailbox history, matched to customers by email address |
 | **Slack** | Messaging | Sign in and approve access (user token) | Messages from shared channels and external DMs a human mapped to a customer |
+| **Microsoft Outlook** | Email | Sign in and approve access | Mailbox history, matched to customers by email address |
+| **Microsoft Teams** | Messaging | Sign in and approve access (user token) | Messages from shared channels and 1:1/group chats a human mapped to a customer |
 | **Mock CRM** *(built-in)* | Practice | Click through a built-in approval screen | Made-up companies and contacts — lets the whole flow be demonstrated with no credentials |
 
 "Sign in and approve access" means the standard permission screen from the
@@ -91,7 +93,7 @@ system is connected to them yet.
 | **Billing** | Invoices, the lines on each invoice, and payments and refunds | Stripe, Chargebee |
 | **Support** | Tickets, conversations, satisfaction scores | *Planned — not selectable yet* |
 | **Usage** | Usage events and metering data | *Planned — not selectable yet* |
-| **Communication** | Email (Gmail) and customer conversations in Slack shared channels and external DMs | Gmail, Slack |
+| **Communication** | Email (Gmail, Outlook) and customer conversations in Slack and Microsoft Teams | Gmail, Outlook, Slack, Teams |
 
 A few honest details behind that table:
 
@@ -101,11 +103,20 @@ A few honest details behind that table:
 - **Support and Usage have no system behind them at all.** They remain visible
   but disabled on the New integration page, so the roadmap is visible and "no
   provider supports this yet" is a state the software can genuinely report.
-- **Slack reads only mapped conversations.** A Slack connection uses a user
-  token (never a bot), so it sees exactly what the authorizing teammate can see.
-  Shared channels, Connect DMs, and group DMs with an external person are offered
-  on the Conversations page, and nothing is ingested until one is mapped to a
-  customer.
+- **Slack and Teams read only mapped conversations.** Both connections use a
+  user token (never a bot), so they see exactly what the authorizing teammate can
+  see. Slack offers shared channels, Connect DMs, and group DMs with an external
+  person; Teams offers shared channels and 1:1/group chats with at least one
+  external participant. Nothing is ingested until a conversation is mapped to a
+  customer. Teams requires admin consent, and some tenants must approve
+  `ChannelMessage.Read.All` as a protected API.
+- **Manual Teams smoke test.** With a consented Microsoft 365 tenant and
+  `TEAMS_CLIENT_ID`/`TEAMS_CLIENT_SECRET` set: connect, confirm a shared channel
+  and a chat with an external person are offered, map both, run a sync, check the
+  Conversations tab and detail attribution, edit one message and re-sync, delete
+  one message and confirm the "Message deleted in Microsoft Teams" placeholder,
+  then disconnect. Missing admin consent or protected-API approval is expected to
+  surface as a permission error, not an empty success.
 - **The same data can arrive from several systems.** Customers from Stripe,
   Metrifox and a CRM are separate records until the company-matching step
   combines them (see below).
@@ -219,9 +230,10 @@ knowing:
   database is first prepared.
 - **Support and Usage sync nothing yet**, and Agreement is only live for
   Stripe, Chargebee, Stigg and HubSpot (deals and line items). Communication is
-  live on Gmail and Slack: Gmail matches existing customers and contacts from
-  email addresses, while Slack reads only the conversations a human mapped to a
-  customer and attributes every message in them to that customer.
+  live on Gmail, Outlook, Slack and Microsoft Teams: Gmail and Outlook match
+  existing customers and contacts from email addresses, while Slack and Teams
+  read only the conversations a human mapped to a customer and attribute every
+  message in them to that customer.
 - **Stripe has no separate people records.** Its contacts are assembled from the
   customer's own name, email and phone — one per customer — which is the best
   that system offers, not a full contact list.

@@ -709,7 +709,7 @@ src/core/                framework-free domain — no Next.js imports
   integrations/          draft store, connection creation, deletion + reassessment
   sync/                  engine, lease, coverage, record writer, scheduler, clock, errors
   providers/             hubspot/, salesforce/, metrifox/, stripe/, chargebee/,
-                         mock/ — one each
+                         stigg/, gmail/, outlook/, slack/, teams/, mock/ — one each
   credentials/           API-key connect service
   repositories/          the only layer importing the Prisma client
 src/auth.ts              Auth.js server config (credentials provider)
@@ -911,6 +911,28 @@ live in [`src/core/identity/mapping-retarget.ts`](src/core/identity/mapping-reta
 with tests, because a migration is the one kind of code that runs against real
 data once and is then never exercised again.
 
+### One-off: Slack tables renamed to conversation tables
+
+The conversation model is provider-neutral, so the five Slack-specific tables
+and columns were renamed rather than replaced. `db push` has no migration
+history and would treat that rename as drop-and-create, which would delete the
+Slack rows. Apply the idempotent one-off first, against a copy if the database
+has data worth keeping:
+
+```bash
+psql "$DIRECT_URL" -f prisma/sql/001-conversation-model.sql
+npx prisma generate
+npm run db:push                    # should report no changes
+```
+
+The script also rewrites stored `FieldMapping`/`DiscoveredField` target objects
+(`slackMessage` → `conversationMessage`), the `threadRootTs` paths, and the old
+`connect_dm`/`group_dm` kinds. Every statement is guarded, so a partially
+applied run can be re-executed. Verify the five tables' row counts before
+dropping any backup. Rollback is a backup restore: after the rename, reverting
+only the code leaves it pointed at table names the database no longer uses, so
+code and schema must move together.
+
 ### Still required before this is public
 
 The database is the portable part. These are not:
@@ -1050,11 +1072,17 @@ either, and a reader must not "fix" the redundancy by summing lines.
   `agreementId` null and records `subscription_id: "consolidated"` in
   `providerMetadata` — the honest record of why, rather than linking the whole
   invoice to whichever subscription happened to come first.
-- **`support`, `usage`, and `communication` have no handlers.** They
-  are registered so the New integration page can show the real roadmap, but the
-  capability layer disables them and no provider is offered for them.
-  `agreement` and `billing` are no longer on this list: Stripe and Chargebee
-  both ship handlers for all three commercial functions, and Metrifox ships
+- **`support` and `usage` have no handlers.** They are registered so the New
+  integration page can show the real roadmap, but the capability layer disables
+  them and no provider is offered for them. `communication` is no longer on this
+  list: Gmail and Outlook sync address-matched email, while Slack and Microsoft
+  Teams sync conversations a human explicitly mapped to a customer. Teams uses
+  delegated Microsoft Graph access, covers shared channels and 1:1/group chats
+  with at least one external participant, and requires admin consent (and, for
+  some tenants, protected-API approval for `ChannelMessage.Read.All`).
+  Disconnecting Teams removes only the local credential; Graph has no user-token
+  revoke endpoint. `agreement` and `billing` are also built: Stripe and
+  Chargebee ship handlers for all three commercial functions, and Metrifox ships
   identity, agreement and invoice-only billing.
 - **Salesforce declares `agreement` scopes but ships no agreement handler.**
   The scopes are there because the canonical model insists one agreement covers

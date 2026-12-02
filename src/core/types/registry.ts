@@ -10,7 +10,7 @@ import type { Clock } from "../sync/clock";
 import type { KnownParties } from "../communication/known-parties";
 import type {
   CommunicationAttribution,
-  SlackConversationMappingView,
+  ConversationMappingView,
 } from "../communication/types";
 import type { RawRecord, TargetObject } from "./common";
 
@@ -282,19 +282,19 @@ export interface HandlerContext {
   /** Inclusive lower bound for a communication fetch. */
   readonly communicationWindowStart?: Date;
   /**
-   * Slack conversations the user explicitly attributed to a customer.
+   * Conversations the user explicitly attributed to a customer.
    *
    * Supplied only to a `conversationScoped` handler. Absent until the engine
    * supplies it; a handler that requires mappings must treat absence as a
    * wiring bug and throw. A full-window scan is complete with an empty list.
    */
-  readonly slackConversationMappings?: readonly SlackConversationMappingView[];
+  readonly conversationMappings?: readonly ConversationMappingView[];
   /**
-   * Root `ts` values of threads already tracked in the retained window, keyed
-   * by conversation id. Supplied only on incremental runs, so a reply to an
-   * older root can still be refreshed. Absent means "no tracked threads".
+   * Root ids of threads already tracked in the retained window, keyed by
+   * conversation id. Supplied only on incremental runs, so a reply to an older
+   * root can still be refreshed. Absent means "no tracked threads".
    */
-  readonly slackThreadRoots?: ReadonlyMap<string, readonly string[]>;
+  readonly conversationThreadRoots?: ReadonlyMap<string, readonly string[]>;
 }
 
 /** One page of source records for a given object. */

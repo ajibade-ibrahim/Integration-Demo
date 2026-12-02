@@ -136,9 +136,9 @@ model Integration {
   invoiceLines     InvoiceLine[]
   payments         Payment[]
   emailMessages    EmailMessage[]
-  slackMessages    SlackMessage[]
-  slackConversationMappings SlackConversationMapping[]
-  slackConversationMembers  SlackConversationMember[]
+  conversationMessages    ConversationMessage[]
+  conversationMappings    ConversationMapping[]
+  conversationMembers     ConversationMember[]
   syncRuns         SyncRun[]
 
   @@index([userId])
@@ -328,7 +328,7 @@ model Customer {
   assertionsAsLeft  IdentityAssertion[] @relation("AssertionLeft")
   assertionsAsRight IdentityAssertion[] @relation("AssertionRight")
   emailMessageParticipants EmailMessageParticipant[]
-  slackConversationMappings SlackConversationMapping[]
+  conversationMappings ConversationMapping[]
 
   @@unique([integrationId, externalSourceId])
   @@index([integrationId])
@@ -360,7 +360,7 @@ model Contact {
 
   updatedAt DateTime @updatedAt
   emailMessageParticipants EmailMessageParticipant[]
-  slackAuthoredMessages SlackMessage[]
+  authoredConversationMessages ConversationMessage[]
 
   @@unique([integrationId, externalSourceId])
   @@index([integrationId])
@@ -372,10 +372,10 @@ model Contact {
 //
 // Two source-specific records rather than one generic message. An email is
 // address-matched, so it owns its From/To/Cc participants and their evidence.
-// A Slack message is conversation-mapped: the mapped customer is the primary
-// party through `mappingId`, the author may resolve to one contact of that
-// customer, and the conversation's people live in a refreshed member snapshot
-// rather than being copied onto every message.
+// A conversation message is provider-neutral: the mapped customer is the
+// primary party through `mappingId`, the author may resolve to one contact of
+// that customer, and the conversation's people live in a refreshed member
+// snapshot rather than being copied onto every message.
 // ---------------------------------------------------------------------------
 
 model EmailMessage {
@@ -451,7 +451,7 @@ model EmailMessageParticipant {
   @@index([customerAccountId])
 }
 
-/// A Slack conversation a human has explicitly attributed to a customer.
+/// A conversation a human has explicitly attributed to a customer.
 ///
 /// Configuration, not synced business data: the mapping itself decides what the
 /// communication sync reads. A conversation with no row here is never fetched,
@@ -459,17 +459,17 @@ model EmailMessageParticipant {
 /// participants. `Customer` is the target rather than `CustomerAccount` because
 /// customer ids are stable for the life of their source integration, while
 /// accounts are merged and reaped by identity resolution.
-model SlackConversationMapping {
+model ConversationMapping {
   id            String      @id @default(uuid())
   integrationId String
   integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 
-  /// Provider conversation id: C…, G…, or D….
+  /// Provider conversation id: a Slack channel id, or a Teams channel/chat key.
   conversationId   String
-  /// SlackConversationKind: shared_channel | connect_dm | group_dm.
+  /// ConversationKind: shared_channel | direct_chat | group_chat.
   conversationKind String
-  /// Human-readable snapshot used by the Slack message list. A channel rename
-  /// is not reflected until the mapping is refreshed; that is deliberate.
+  /// Human-readable snapshot used by the conversation list. A provider-side
+  /// rename is not reflected until the mapping is refreshed; that is deliberate.
   label            String
 
   customerId String
@@ -478,8 +478,8 @@ model SlackConversationMapping {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  members  SlackConversationMember[]
-  messages SlackMessage[]
+  members  ConversationMember[]
+  messages ConversationMessage[]
 
   @@unique([integrationId, conversationId])
   @@index([integrationId])
@@ -491,51 +491,57 @@ model SlackConversationMapping {
 /// Replaced wholesale by the writer when the sync handler supplies a snapshot.
 /// `undefined` from the handler means the lookup failed and the existing rows
 /// must be kept; an empty list means the conversation genuinely has none left.
-model SlackConversationMember {
+model ConversationMember {
   id            String      @id @default(uuid())
   integrationId String
   integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 
   mappingId String
-  mapping   SlackConversationMapping @relation(fields: [mappingId], references: [id], onDelete: Cascade)
+  mapping   ConversationMapping @relation(fields: [mappingId], references: [id], onDelete: Cascade)
 
-  slackUserId String
-  name        String?
-  email       String?
-  isExternal  Boolean
+  providerUserId String
+  name           String?
+  email          String?
+  isExternal     Boolean
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([mappingId, slackUserId])
+  @@unique([mappingId, providerUserId])
   @@index([integrationId])
   @@index([mappingId])
 }
 
-model SlackMessage {
+model ConversationMessage {
   id            String      @id @default(uuid())
   integrationId String
   integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 
-  /// Provider-assigned id: `<conversationId>:<ts>`. The upsert key with
-  /// integrationId, unchanged by the source split so dedupe still works.
+  /// Provider-assigned id. Slack: `<conversationId>:<ts>`. Teams channel and
+  /// chat messages use the composite keys the handler documents. The upsert key
+  /// with integrationId.
   externalSourceId String
 
   mappingId String
-  mapping   SlackConversationMapping @relation(fields: [mappingId], references: [id], onDelete: Cascade)
+  mapping   ConversationMapping @relation(fields: [mappingId], references: [id], onDelete: Cascade)
 
   authorId         String
   authorName       String?
   authorEmail      String?
   authorIsExternal Boolean
-  /// Root `ts` of the thread: `thread_ts`, or the message's own `ts` when root.
-  threadRootTs String
+  /// Root id of the thread. Slack stores its root `ts`; Teams stores the root
+  /// message id. A root message stores its own id.
+  threadRootId String
 
   bodyText String?
   snippet  String?
   sentAt   DateTime
   /// MessageDirection: sent | received.
   direction String
+
+  /// Set when the provider reported the message deleted. The row is kept so the
+  /// conversation's history stays honest; body and snippet are cleared.
+  deletedAt DateTime?
 
   /// Best-effort contact of the external author, restricted to the mapped
   /// customer. Null for internal authors and unmatched external authors.
@@ -547,7 +553,7 @@ model SlackMessage {
 
   @@unique([integrationId, externalSourceId])
   @@index([integrationId, sentAt])
-  @@index([mappingId, threadRootTs])
+  @@index([mappingId, threadRootId])
   @@index([sentAt])
   @@index([authorContactId])
 }

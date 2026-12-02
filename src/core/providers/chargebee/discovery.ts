@@ -534,7 +534,7 @@ export const chargebeeFieldDiscovery: FieldDiscovery = {
       case "payment":
         return [...CHARGEBEE_PAYMENT_FIELDS];
       case "emailMessage":
-      case "slackMessage":
+      case "conversationMessage":
         return [];
     }
   },

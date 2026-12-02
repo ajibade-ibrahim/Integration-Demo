@@ -27,8 +27,13 @@ export function Pager({
   page: number;
   total: number;
   path: DataPagePath;
-  /** `tab`, `integration` and `kind` only — `page` is computed by this component. */
-  params: { tab?: string; integration?: string; kind?: string };
+  /** `tab`, `integration`, `kind` and `provider` only — `page` is computed here. */
+  params: {
+    tab?: string;
+    integration?: string;
+    kind?: string;
+    provider?: string;
+  };
 }) {
   if (total <= PAGE_SIZE) return null;
 

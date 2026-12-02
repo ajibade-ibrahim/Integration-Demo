@@ -1,18 +1,13 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import {
-  bootstrap,
-  COMMUNICATION_FUNCTION,
-} from "@/core/bootstrap";
-import { connectHrefFor } from "@/core/providers/connect-url";
+import { bootstrap, COMMUNICATION_FUNCTION } from "@/core/bootstrap";
+import { conversationProviderAdapter } from "@/core/registries/conversation-provider-registry";
 import { getValidToken, refreshToken } from "@/core/oauth/oauth-service";
-import { SLACK_PROVIDER_NAME } from "@/core/providers/slack/provider";
-import { listEligibleConversations } from "@/core/providers/slack/conversations";
 import {
-  listSlackConversationMappings,
+  listConversationMappings,
   listCustomerOptionsForUser,
-} from "@/core/repositories/slack-conversation-mapping-repository";
+} from "@/core/repositories/conversation-mapping-repository";
 import { findIntegrationForUser } from "@/core/repositories/integration-repository";
 import { ReauthorizationRequiredError } from "@/core/sync/errors";
 import type { HandlerContext } from "@/core/types/registry";
@@ -36,19 +31,19 @@ export default async function ConversationsPage({
   const integration = await findIntegrationForUser(id, userId);
   if (integration === undefined) notFound();
 
-  if (
-    integration.providerName !== SLACK_PROVIDER_NAME ||
-    !integration.functionNames.includes(COMMUNICATION_FUNCTION)
-  ) {
+  if (!integration.functionNames.includes(COMMUNICATION_FUNCTION)) {
     notFound();
   }
 
+  const adapter = conversationProviderAdapter(integration.providerName);
+  if (adapter === undefined) notFound();
+
   const [mappings, customers] = await Promise.all([
-    listSlackConversationMappings(integration.id),
+    listConversationMappings(integration.id),
     listCustomerOptionsForUser(userId),
   ]);
 
-  let eligible: Awaited<ReturnType<typeof listEligibleConversations>> = [];
+  let eligible: Awaited<ReturnType<typeof adapter.listEligibleConversations>> = [];
   let reconnectNeeded = integration.status !== "active";
   let conversationError: string | undefined;
 
@@ -71,7 +66,7 @@ export default async function ConversationsPage({
             };
           },
         };
-        eligible = await listEligibleConversations(ctx);
+        eligible = await adapter.listEligibleConversations(ctx);
       } catch (error) {
         // A provider hiccup while listing is shown beside an otherwise usable
         // page; only a rejected grant forces the reconnect action.
@@ -84,7 +79,9 @@ export default async function ConversationsPage({
     } catch (error) {
       reconnectNeeded = true;
       conversationError =
-        error instanceof Error ? error.message : "Could not acquire a Slack token";
+        error instanceof Error
+          ? error.message
+          : `Could not acquire a ${adapter.label} token`;
     }
   }
 
@@ -144,27 +141,27 @@ export default async function ConversationsPage({
           Conversations
         </h1>
         <p className="mt-1 max-w-3xl text-slate-600">
-          Choose which Slack conversations belong to which customer. Only mapped
-          conversations are read. Coverage is exactly what the authorizing
-          teammate can see in Slack — shared channels, Connect DMs and group DMs
-          with an external person.
+          Choose which {adapter.label} conversations belong to which customer.
+          Only mapped conversations are read. Coverage is exactly what the
+          authorizing teammate can see — a shared channel or a chat with an
+          external person.
         </p>
       </div>
 
       {reconnectNeeded && (
         <div className="rounded-xl border border-orange-200 bg-orange-50 p-4">
           <p className="text-sm font-medium text-orange-900">
-            Slack needs to be reconnected
+            {adapter.label} needs to be reconnected
           </p>
           <p className="mt-1 text-sm text-orange-800">
             {conversationError ??
               "The stored authorization cannot list conversations. Reconnect to refresh the grant."}
           </p>
           <a
-            href={connectHrefFor(SLACK_PROVIDER_NAME, integration.id)}
+            href={adapter.connectHref(integration.id)}
             className="mt-3 inline-block rounded-lg bg-orange-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-orange-500"
           >
-            Reconnect Slack
+            Reconnect {adapter.label}
           </a>
         </div>
       )}
@@ -190,6 +187,9 @@ export default async function ConversationsPage({
 
       <ConversationMapper
         integrationId={integration.id}
+        providerLabel={adapter.label}
+        kindLabels={adapter.kindLabels}
+        emptyCopy={adapter.emptyCopy}
         rows={rows}
         customers={customers.map((customer) => ({
           id: customer.id,

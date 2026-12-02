@@ -13,6 +13,10 @@ export const DEFAULT_PAGE_SIZE = 100;
 export const MAX_PAGE_SIZE = 500;
 export const MAX_PAGES = 1000;
 
+export const DEFAULT_CONVERSATION_MESSAGE_LIMIT = 500;
+export const MIN_CONVERSATION_MESSAGE_LIMIT = 1;
+export const MAX_CONVERSATION_MESSAGE_LIMIT = 2000;
+
 /**
  * Read a positive integer from `name`, then from its legacy spelling.
  *
@@ -65,6 +69,38 @@ export function communicationConfig(): CommunicationConfig {
     ),
     maxPages: MAX_PAGES,
   };
+}
+
+/**
+ * Latest stored messages to load for one conversation detail view.
+ *
+ * Read through a function so a changed environment variable takes effect
+ * without a rebuild. A malformed value falls back to the default; a numeric
+ * value is clamped rather than rejected, because the page must still render and
+ * the safest interpretation of "0" or "99999" is the nearest useful bound.
+ *
+ * `SLACK_CONVERSATION_MESSAGE_LIMIT` is accepted as a legacy spelling so an
+ * existing deployment does not change its bound on upgrade. The new name wins.
+ */
+export function conversationMessageLimit(): number {
+  let value = DEFAULT_CONVERSATION_MESSAGE_LIMIT;
+  for (const key of [
+    "CONVERSATION_MESSAGE_LIMIT",
+    "SLACK_CONVERSATION_MESSAGE_LIMIT",
+  ]) {
+    const raw = process.env[key];
+    if (raw === undefined || raw.trim() === "") continue;
+
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed)) continue;
+    value = parsed;
+    break;
+  }
+
+  return Math.min(
+    MAX_CONVERSATION_MESSAGE_LIMIT,
+    Math.max(MIN_CONVERSATION_MESSAGE_LIMIT, value)
+  );
 }
 
 /** Start of the retained window at `now`. */

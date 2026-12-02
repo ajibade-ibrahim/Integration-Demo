@@ -14,7 +14,7 @@ import {
   updateStatus,
 } from "../repositories/integration-repository";
 import { pruneExpiredEmailMessages } from "../repositories/email-message-repository";
-import { pruneExpiredSlackMessages } from "../repositories/slack-conversation-repository";
+import { pruneExpiredConversationMessages } from "../repositories/conversation-repository";
 import { retentionCutoff } from "../communication/config";
 import { resolveAfterSync } from "../identity/resolve-after-sync";
 import { recoverExpiredSyncRuns } from "./lease";
@@ -140,7 +140,7 @@ export async function runScheduledSyncs(
     // everything else, across both source-specific message tables.
     messagesPruned:
       (await pruneExpiredEmailMessages(cutoff)) +
-      (await pruneExpiredSlackMessages(cutoff)),
+      (await pruneExpiredConversationMessages(cutoff)),
   };
 }
 

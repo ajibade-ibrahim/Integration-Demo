@@ -25,6 +25,10 @@ import {
   registerFieldDiscovery,
   registerSyncHandler,
 } from "./registries/handler-registry";
+import {
+  clearConversationProviderRegistry,
+  registerConversationProvider,
+} from "./registries/conversation-provider-registry";
 
 import {
   hubspotProvider,
@@ -94,6 +98,11 @@ import {
   OUTLOOK_COMMUNICATION_SCOPES,
   OUTLOOK_PROVIDER_NAME,
 } from "./providers/outlook/provider";
+import {
+  teamsProvider,
+  TEAMS_COMMUNICATION_SCOPES,
+  TEAMS_PROVIDER_NAME,
+} from "./providers/teams/provider";
 
 import { metrifoxIdentityHandler } from "./providers/metrifox/identity-handler";
 import { metrifoxAgreementHandler } from "./providers/metrifox/agreement-handler";
@@ -126,6 +135,12 @@ import { slackCommunicationHandler } from "./providers/slack/communication-handl
 import { slackFieldDiscovery } from "./providers/slack/discovery";
 import { outlookCommunicationHandler } from "./providers/outlook/communication-handler";
 import { outlookFieldDiscovery } from "./providers/outlook/discovery";
+import { teamsCommunicationHandler } from "./providers/teams/communication-handler";
+import { teamsFieldDiscovery } from "./providers/teams/discovery";
+import {
+  slackConversationAdapter,
+  teamsConversationAdapter,
+} from "./providers/conversation-adapters";
 
 export const IDENTITY_FUNCTION = "identity";
 export const CATALOG_FUNCTION = "catalog";
@@ -168,6 +183,10 @@ export function bootstrap(): void {
   // Outlook is a deployment-level OAuth app as well; accepted account types
   // are work/school and personal, with the authority defaulting to `common`.
   registerProvider(outlookProvider);
+  // Teams is a separate Entra app registration with its own consented Graph
+  // permissions. Registration is unconditional; the picker greys it out until
+  // TEAMS_CLIENT_ID/SECRET are set.
+  registerProvider(teamsProvider);
   if (isMockEnabled()) registerProvider(mockProvider);
 
   // --- functions ---------------------------------------------------------
@@ -383,20 +402,21 @@ export function bootstrap(): void {
   });
 
   // Communication is read-only conversation history. Gmail declares its
-  // restricted `gmail.readonly` scope here; Slack declares user scopes only,
-  // because it connects with a user token and reads exactly what the authorizing
-  // teammate can see. Consent, the picker and the sync handlers agree from this
-  // one list.
+  // restricted `gmail.readonly` scope here; Slack and Teams declare user scopes
+  // only, because they connect with a user token and read exactly what the
+  // authorizing teammate can see. Consent, the picker and the sync handlers
+  // agree from this one list.
   registerFunction({
     name: COMMUNICATION_FUNCTION,
     label: "Communication",
     description:
-      "Email messages and Slack conversation history attributed to customers.",
-    dataModels: ["emailMessage", "slackMessage"],
+      "Email messages and conversation history attributed to customers.",
+    dataModels: ["emailMessage", "conversationMessage"],
     scopesByProvider: scopeMap([
       [GMAIL_PROVIDER_NAME, GMAIL_COMMUNICATION_SCOPES],
       [SLACK_PROVIDER_NAME, SLACK_COMMUNICATION_SCOPES],
       [OUTLOOK_PROVIDER_NAME, OUTLOOK_COMMUNICATION_SCOPES],
+      [TEAMS_PROVIDER_NAME, TEAMS_COMMUNICATION_SCOPES],
     ]),
   });
 
@@ -619,7 +639,7 @@ export function bootstrap(): void {
   );
 
   // Slack communication. Its handler is conversation-scoped: it requires
-  // `slackConversationMappings` from the engine and reads only conversations a
+  // `conversationMappings` from the engine and reads only conversations a
   // human mapped to a customer.
   registerSyncHandler(
     COMMUNICATION_FUNCTION,
@@ -645,6 +665,26 @@ export function bootstrap(): void {
     outlookFieldDiscovery
   );
 
+  // Teams communication. Conversation-scoped like Slack: it requires
+  // `conversationMappings` from the engine and reads only conversations a human
+  // mapped to a customer.
+  registerSyncHandler(
+    COMMUNICATION_FUNCTION,
+    TEAMS_PROVIDER_NAME,
+    teamsCommunicationHandler
+  );
+  registerFieldDiscovery(
+    COMMUNICATION_FUNCTION,
+    TEAMS_PROVIDER_NAME,
+    teamsFieldDiscovery
+  );
+
+  // --- conversation UI adapters -----------------------------------------
+  // One adapter per conversation-scoped provider, read by the generic
+  // conversations route and picker instead of importing Slack/Teams directly.
+  registerConversationProvider(slackConversationAdapter);
+  registerConversationProvider(teamsConversationAdapter);
+
   if (isMockEnabled()) {
     registerSyncHandler(IDENTITY_FUNCTION, MOCK_PROVIDER_NAME, mockIdentityHandler);
     registerFieldDiscovery(IDENTITY_FUNCTION, MOCK_PROVIDER_NAME, mockFieldDiscovery);
@@ -656,5 +696,6 @@ export function resetBootstrapForTests(): void {
   functionRegistry.clear();
   providerRegistry.clear();
   clearHandlerRegistries();
+  clearConversationProviderRegistry();
   bootstrapped = false;
 }

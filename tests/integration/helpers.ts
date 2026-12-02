@@ -71,7 +71,7 @@ export async function collect(
     invoiceLine: [],
     payment: [],
     emailMessage: [],
-    slackMessage: [],
+    conversationMessage: [],
   };
 
   for await (const page of handler.fetchPages(ctx)) {
