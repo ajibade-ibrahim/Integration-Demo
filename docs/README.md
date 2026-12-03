@@ -71,7 +71,7 @@ system.
 | **Gmail** | Email | Sign in and approve access | Mailbox history, matched to customers by email address |
 | **Slack** | Messaging | Sign in and approve access (user token) | Messages from shared channels and external DMs a human mapped to a customer |
 | **Microsoft Outlook** | Email | Sign in and approve access | Mailbox history, matched to customers by email address |
-| **Microsoft Teams** | Messaging | Sign in and approve access (user token) | Messages from shared channels and 1:1/group chats a human mapped to a customer |
+| **Microsoft Teams** | Messaging | Sign in and approve access (user token) | Messages from shared and private channels and 1:1/group chats a human mapped to a customer |
 | **Mock CRM** *(built-in)* | Practice | Click through a built-in approval screen | Made-up companies and contacts — lets the whole flow be demonstrated with no credentials |
 
 "Sign in and approve access" means the standard permission screen from the
@@ -106,13 +106,18 @@ A few honest details behind that table:
 - **Slack and Teams read only mapped conversations.** Both connections use a
   user token (never a bot), so they see exactly what the authorizing teammate can
   see. Slack offers shared channels, Connect DMs, and group DMs with an external
-  person; Teams offers shared channels and 1:1/group chats with at least one
-  external participant. Nothing is ingested until a conversation is mapped to a
-  customer. Teams requires admin consent, and some tenants must approve
-  `ChannelMessage.Read.All` as a protected API.
+  person; Teams offers shared and private channels plus 1:1/group chats with at
+  least one external participant. A Teams private channel is the lock-icon
+  channel with its own membership roster, offered only when the authorizing
+  teammate is a member of it and it has an external human participant. A
+  General channel inside a private team is a standard channel and is not
+  offered. Private channels need no new consent or scopes. Nothing is ingested
+  until a conversation is mapped to a customer. Teams requires admin consent,
+  and some tenants must approve `ChannelMessage.Read.All` as a protected API.
 - **Manual Teams smoke test.** With a consented Microsoft 365 tenant and
-  `TEAMS_CLIENT_ID`/`TEAMS_CLIENT_SECRET` set: connect, confirm a shared channel
-  and a chat with an external person are offered, map both, run a sync, check the
+  `TEAMS_CLIENT_ID`/`TEAMS_CLIENT_SECRET` set: connect, confirm a shared channel,
+  a private channel with an external guest, and a chat with an external person
+  are offered, map them, run a sync, check the
   Conversations tab and detail attribution, edit one message and re-sync, delete
   one message and confirm the "Message deleted in Microsoft Teams" placeholder,
   then disconnect. Missing admin consent or protected-API approval is expected to

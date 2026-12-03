@@ -60,11 +60,14 @@ export interface EmailAttribution {
  * The kinds of conversation that can be attributed to a customer.
  *
  * Provider-neutral. Slack maps `connect_dm` to `direct_chat` and `group_dm` to
- * `group_chat`; the UI keeps provider-aware labels. Internal-only channels and
- * DMs are never ingested, so they have no mapping the UI could offer.
+ * `group_chat`; the UI keeps provider-aware labels. `private_channel` is Teams
+ * only for now: Slack's private channels are stored as `shared_channel`. Internal-
+ * only channels and DMs are never ingested, so they have no mapping the UI could
+ * offer.
  */
 export const CONVERSATION_KINDS = [
   "shared_channel",
+  "private_channel",
   "direct_chat",
   "group_chat",
 ] as const;

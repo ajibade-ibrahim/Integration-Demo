@@ -45,15 +45,6 @@ export const TEAMS_MESSAGE_SELECT = [
   "webUrl",
 ].join(",");
 
-export const TEAMS_MEMBER_SELECT = [
-  "id",
-  "userId",
-  "displayName",
-  "email",
-  "tenantId",
-  "roles",
-].join(",");
-
 /**
  * Keep `messageType` from collapsing to `unknownFutureValue` for known future
  * values. The header applies per request, so it is sent on every page.
@@ -76,10 +67,16 @@ export function graphUrl(path: string): string {
   return `${teamsApiBase()}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
+/**
+ * Associated teams, including host teams of shared channels.
+ *
+ * The `associatedTeamInfo` list endpoint does not support OData query
+ * parameters, so this request sends no `$select`. The response is small and the
+ * three fields this provider reads (`id`, `displayName`, `tenantId`) are
+ * returned unconditionally.
+ */
 export function associatedTeamsUrl(): string {
-  return graphUrl(
-    "/me/teamwork/associatedTeams?$select=id,displayName,tenantId"
-  );
+  return graphUrl("/me/teamwork/associatedTeams");
 }
 
 export function teamUrl(teamId: string): string {
@@ -102,17 +99,58 @@ export function chatUrl(chatId: string): string {
   );
 }
 
-export function teamChannelsUrl(teamId: string): string {
+/**
+ * A team's channel list, optionally narrowed to one membership type.
+ *
+ * Graph documents `$filter=membershipType eq 'private' | 'shared'` on this
+ * endpoint. Discovery reads the unfiltered list first and only falls back to a
+ * filter when that list omitted a type, so the filter is a safety net rather
+ * than the primary path.
+ */
+export function teamChannelsUrl(
+  teamId: string,
+  membershipType?: "private" | "shared"
+): string {
+  const filter =
+    membershipType === undefined
+      ? ""
+      : `&$filter=${encodeURIComponent(
+          `membershipType eq '${membershipType}'`
+        )}`;
   return graphUrl(
-    `/teams/${encodeURIComponent(teamId)}/channels?$select=id,displayName,membershipType,description`
+    `/teams/${encodeURIComponent(
+      teamId
+    )}/channels?$select=id,displayName,membershipType,description${filter}`
   );
 }
 
-export function channelMembersUrl(teamId: string, channelId: string): string {
+/**
+ * Channel membership URL.
+ *
+ * `allMembers` adds indirect cross-tenant members and is required for shared
+ * channels. Private channels have only direct members, so they use the
+ * documented `/members` endpoint. Standard channels are out of scope.
+ *
+ * Do not send `$select` here. The collection is typed as `conversationMember`,
+ * while `userId`, `email`, and `tenantId` belong to the derived
+ * `aadUserConversationMember`; selecting them makes Graph return
+ * “Could not find a property named 'userId' on type
+ * 'microsoft.graph.conversationMember'.” Read the full objects instead.
+ * `allMembers` also documents only `$filter` and `$select`, so it gets no
+ * `$top`; both endpoints follow `@odata.nextLink`.
+ */
+export function channelMembersUrl(
+  teamId: string,
+  channelId: string,
+  options: { direct?: boolean } = {}
+): string {
+  const direct = options.direct === true;
+  const endpoint = direct ? "members" : "allMembers";
+  const query = direct ? "?$top=100" : "";
   return graphUrl(
     `/teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(
       channelId
-    )}/allMembers?$top=100&$select=${encodeURIComponent(TEAMS_MEMBER_SELECT)}`
+    )}/${endpoint}${query}`
   );
 }
 
@@ -123,10 +161,9 @@ export function chatsUrl(): string {
 }
 
 export function chatMembersUrl(chatId: string): string {
+  // Same `conversationMember` projection rule as channel members: no `$select`.
   return graphUrl(
-    `/chats/${encodeURIComponent(chatId)}/members?$top=100&$select=${encodeURIComponent(
-      TEAMS_MEMBER_SELECT
-    )}`
+    `/chats/${encodeURIComponent(chatId)}/members?$top=100`
   );
 }
 
@@ -287,14 +324,30 @@ export function parseTeamsMember(
   };
 }
 
-/** The human-member snapshot, or `undefined` when the lookup failed. */
+/**
+ * The human-member snapshot, or `undefined` when the lookup failed.
+ *
+ * `resolveGuest` is for private channels, where Graph can return a guest
+ * member without the `guest` role or a usable `tenantId`. In that case the
+ * directory user type is the remaining authoritative signal: a `Guest` user is
+ * external even when the conversation-member payload does not say so. The
+ * lookup is per member and is skipped as soon as the member is already known
+ * external; failures leave the member as not external rather than discarding
+ * the whole list.
+ */
 export async function fetchConversationMembers(
   session: ProviderSession,
   url: string,
-  args: { tenantId?: string; guard: () => boolean }
+  args: { tenantId?: string; guard: () => boolean; resolveGuest?: boolean }
 ): Promise<ConversationMemberSnapshot[] | undefined> {
   try {
     const snapshot: ConversationMemberSnapshot[] = [];
+    const users =
+      args.resolveGuest === true ? TeamsUserCache.create(session) : undefined;
+    let rawCount = 0;
+    let userTypeChecked = 0;
+    let userTypeResolved = 0;
+    let userTypeGuests = 0;
     let truncated = false;
     const guard = (): boolean => {
       if (args.guard()) {
@@ -305,15 +358,46 @@ export async function fetchConversationMembers(
     };
 
     for await (const raw of pagedGraphValues(session, url, { guard })) {
+      rawCount += 1;
       const member = parseTeamsMember(raw, { tenantId: args.tenantId });
       if (member === undefined) continue;
+
+      let isExternal = member.isExternal;
+      if (!isExternal && users !== undefined) {
+        userTypeChecked += 1;
+        const user = await users.get(member.providerUserId);
+        if (user !== undefined) {
+          userTypeResolved += 1;
+          if (asString(user["userType"])?.toLowerCase() === "guest") {
+            userTypeGuests += 1;
+            isExternal = true;
+          }
+        }
+      }
+
       snapshot.push({
         providerUserId: member.providerUserId,
         ...(member.name === undefined ? {} : { name: member.name }),
         ...(member.email === undefined ? {} : { email: member.email }),
-        isExternal: member.isExternal,
+        isExternal,
       });
     }
+
+    // Anonymous shape summary for the one case that is otherwise opaque: a
+    // private-channel member list was readable but produced no external member.
+    // It says whether entries were skipped, whether type lookups resolved, and
+    // whether any resolved as Guest; it never carries ids, names, or content.
+    if (
+      args.resolveGuest === true &&
+      !truncated &&
+      rawCount > 0 &&
+      !snapshot.some((member) => member.isExternal)
+    ) {
+      console.warn(
+        `[teams] private member lookup { raw: ${rawCount}, parsed: ${snapshot.length}, skipped: ${rawCount - snapshot.length}, userTypeChecked: ${userTypeChecked}, userTypeResolved: ${userTypeResolved}, userTypeGuests: ${userTypeGuests}, external: 0 }`
+      );
+    }
+
     // A partial member list must not replace the stored snapshot: the writer
     // would delete every member it did not see.
     return truncated ? undefined : snapshot;

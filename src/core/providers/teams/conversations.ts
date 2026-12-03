@@ -6,16 +6,20 @@
  * picker must not trust a client-supplied kind or label, and the sync must not
  * read a conversation a human could not have chosen.
  *
- * Two surfaces qualify in v1:
+ * Three surfaces qualify in v1:
  *
  *   - a **shared channel** (`membershipType === "shared"`);
+ *   - a **private channel** (`membershipType === "private"`) the authorizing
+ *     user is a member of;
  *   - a **1:1 or group chat**;
  *
  * and only when at least one human participant is external to the connection's
  * tenant (`tenantId` differs from the token's `tid`, or the member is a guest).
- * Standard and private channels are deliberately out of scope. A conversation
- * whose members cannot be resolved is not offered: fail closed rather than
- * guess.
+ * Standard channels are deliberately out of scope. A conversation whose members
+ * cannot be resolved is not offered: fail closed rather than guess.
+ *
+ * Shared channels use `/allMembers` because it adds indirect cross-tenant
+ * members; private channels have only direct members and use `/members`.
  *
  * Associated teams are read from `/me/teamwork/associatedTeams`, not
  * `/me/joinedTeams`, so the host team of a cross-tenant shared channel is
@@ -28,7 +32,12 @@ import type {
   ConversationMemberSnapshot,
 } from "../../communication/types";
 import { ProviderHttpError } from "../../sync/errors";
-import { asRecord, asString, type SessionContext } from "../http";
+import {
+  asRecord,
+  asString,
+  type ProviderSession,
+  type SessionContext,
+} from "../http";
 import {
   channelMembersUrl,
   channelUrl,
@@ -71,26 +80,34 @@ export type ParsedConversationKey =
  * Parse the stored conversation id back into its provider parts.
  *
  * The format is fixed by this provider: `channel:{teamId}:{channelId}` or
- * `chat:{chatId}`. Team and channel ids are opaque Graph ids (GUIDs in
- * practice), so splitting on `:` is safe.
+ * `chat:{chatId}`. Parse by prefix, not by splitting the whole id: Graph chat
+ * ids contain `:` and `@` (for example `19:...@thread.v2`), so a chat id must
+ * be taken as the whole remainder after `chat:`. Team and channel ids are
+ * GUIDs in practice, but the channel form still splits at the first separator
+ * after the prefix so a malformed id cannot smuggle extra parts.
  */
 export function parseConversationKey(
   conversationId: string
 ): ParsedConversationKey | undefined {
-  const parts = conversationId.split(":");
-  if (parts[0] === "channel" && parts.length === 3) {
-    const teamId = parts[1];
-    const channelId = parts[2];
-    if (teamId !== undefined && teamId !== "" && channelId !== undefined && channelId !== "") {
-      return { kind: "channel", teamId, channelId };
-    }
+  const CHANNEL_PREFIX = "channel:";
+  const CHAT_PREFIX = "chat:";
+
+  if (conversationId.startsWith(CHANNEL_PREFIX)) {
+    const remainder = conversationId.slice(CHANNEL_PREFIX.length);
+    const separator = remainder.indexOf(":");
+    if (separator <= 0) return undefined;
+    const teamId = remainder.slice(0, separator);
+    const channelId = remainder.slice(separator + 1);
+    if (teamId === "" || channelId === "") return undefined;
+    return { kind: "channel", teamId, channelId };
   }
-  if (parts[0] === "chat" && parts.length === 2) {
-    const chatId = parts[1];
-    if (chatId !== undefined && chatId !== "") {
-      return { kind: "chat", chatId };
-    }
+
+  if (conversationId.startsWith(CHAT_PREFIX)) {
+    const chatId = conversationId.slice(CHAT_PREFIX.length);
+    if (chatId === "") return undefined;
+    return { kind: "chat", chatId };
   }
+
   return undefined;
 }
 
@@ -130,6 +147,45 @@ function makeGuard(): { guard: () => boolean } {
   };
 }
 
+/**
+ * Local counters for one discovery pass.
+ *
+ * They exist only to make an empty picker diagnosable: a 403 that is skipped
+ * on purpose must be distinguishable from "everything was readable and nothing
+ * matched the external-member rule." Values are anonymous counts, never ids.
+ */
+interface DiscoveryStats {
+  teams: number;
+  rawChannels: number;
+  standard: number;
+  private: number;
+  shared: number;
+  unknownType: number;
+  missingFields: number;
+  channels: number;
+  rawChats: number;
+  chats: number;
+  denied: number;
+  ineligible: number;
+}
+
+function emptyDiscoveryStats(): DiscoveryStats {
+  return {
+    teams: 0,
+    rawChannels: 0,
+    standard: 0,
+    private: 0,
+    shared: 0,
+    unknownType: 0,
+    missingFields: 0,
+    channels: 0,
+    rawChats: 0,
+    chats: 0,
+    denied: 0,
+    ineligible: 0,
+  };
+}
+
 function isUnreadable(error: unknown): boolean {
   return (
     error instanceof ProviderHttpError &&
@@ -145,26 +201,183 @@ function memberNames(
     .map((member) => member.name as string);
 }
 
+interface TeamChannel {
+  channelId: string;
+  channelName?: string;
+  membershipType?: string;
+}
+
+async function listChannelObjects(
+  session: ProviderSession,
+  url: string,
+  guard: () => boolean
+): Promise<Record<string, unknown>[]> {
+  const channels: Record<string, unknown>[] = [];
+  for await (const channel of pagedGraphValues(session, url, { guard })) {
+    channels.push(channel);
+  }
+  return channels;
+}
+
+/**
+ * Merge the unfiltered channel list with the per-type filtered lists.
+ *
+ * The unfiltered list is authoritative when it includes the type. The filters
+ * exist only to cover Graph omitting private or shared channels from the
+ * unfiltered response; a filter that Graph rejects with 400 is ignored, and a
+ * denied filter counts as one denied request. Results are unioned by id so a
+ * channel repeated in both responses is examined once.
+ */
+async function collectTeamChannels(
+  session: ProviderSession,
+  teamId: string,
+  guard: () => boolean,
+  stats: DiscoveryStats
+): Promise<TeamChannel[]> {
+  const unfiltered = await listChannelObjects(
+    session,
+    teamChannelsUrl(teamId),
+    guard
+  );
+
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const channel of unfiltered) {
+    const channelId = asString(channel["id"]);
+    if (channelId === undefined) {
+      stats.missingFields += 1;
+      continue;
+    }
+    byId.set(channelId, channel);
+  }
+
+  // Only request a type the unfiltered read did not already produce.
+  const listedTypes = new Set<string>();
+  for (const channel of unfiltered) {
+    const membershipType = asString(channel["membershipType"]);
+    if (membershipType !== undefined) listedTypes.add(membershipType);
+  }
+
+  const mergeFiltered = async (
+    membershipType: "private" | "shared"
+  ): Promise<void> => {
+    let filtered: Record<string, unknown>[];
+    try {
+      filtered = await listChannelObjects(
+        session,
+        teamChannelsUrl(teamId, membershipType),
+        guard
+      );
+    } catch (error) {
+      // An unsupported filter is not a failure: the unfiltered list is already
+      // in hand and is the documented primary path.
+      if (error instanceof ProviderHttpError && error.status === 400) return;
+      if (isUnreadable(error)) {
+        stats.denied += 1;
+        return;
+      }
+      throw error;
+    }
+
+    for (const channel of filtered) {
+      const channelId = asString(channel["id"]);
+      if (channelId === undefined) {
+        stats.missingFields += 1;
+        continue;
+      }
+      const existing = byId.get(channelId);
+      // A filtered entry may supply the field the unfiltered entry lacked.
+      byId.set(
+        channelId,
+        existing === undefined ? channel : { ...existing, ...channel }
+      );
+    }
+  };
+
+  if (!listedTypes.has("private")) await mergeFiltered("private");
+  if (!listedTypes.has("shared")) await mergeFiltered("shared");
+
+  // Count every unique object before field validation so a field-level skip
+  // cannot masquerade as "Graph returned no channels."
+  stats.rawChannels += byId.size;
+
+  const resolved: TeamChannel[] = [];
+  for (const [channelId, listed] of byId) {
+    let channelName = asString(listed["displayName"]);
+    let membershipType = asString(listed["membershipType"]);
+
+    // Fetch the detail once when the list projection is incomplete. A denied
+    // detail lookup is counted and skipped, never guessed into a type.
+    if (channelName === undefined || membershipType === undefined) {
+      let detail: Record<string, unknown> | undefined;
+      try {
+        detail = asRecord(await session.getJson(channelUrl(teamId, channelId)));
+      } catch (error) {
+        if (isUnreadable(error)) {
+          stats.denied += 1;
+          continue;
+        }
+        throw error;
+      }
+      if (detail !== undefined) {
+        channelName ??= asString(detail["displayName"]);
+        membershipType ??= asString(detail["membershipType"]);
+      }
+    }
+
+    if (channelName === undefined) stats.missingFields += 1;
+
+    if (membershipType === "private") stats.private += 1;
+    else if (membershipType === "shared") stats.shared += 1;
+    else if (membershipType === "standard") stats.standard += 1;
+    else stats.unknownType += 1;
+
+    if (
+      channelName !== undefined &&
+      (membershipType === "shared" || membershipType === "private")
+    ) {
+      resolved.push({ channelId, channelName, membershipType });
+    }
+  }
+
+  return resolved;
+}
+
 async function channelDescriptor(
   ctx: SessionContext,
   args: {
     teamId: string;
     channelId: string;
     channelName: string;
+    membershipType: string;
     teamName?: string;
     tenantId?: string;
     guard: () => boolean;
+    stats: DiscoveryStats;
   }
 ): Promise<TeamsConversationDescriptor | undefined> {
+  args.stats.channels += 1;
+  const isPrivate = args.membershipType === "private";
   const session = teamsSession(ctx);
   const members = await fetchConversationMembers(
     session,
-    channelMembersUrl(args.teamId, args.channelId),
-    { ...(args.tenantId === undefined ? {} : { tenantId: args.tenantId }), guard: args.guard }
+    channelMembersUrl(args.teamId, args.channelId, { direct: isPrivate }),
+    {
+      ...(args.tenantId === undefined ? {} : { tenantId: args.tenantId }),
+      guard: args.guard,
+      ...(isPrivate ? { resolveGuest: true } : {}),
+    }
   );
   // `undefined` is a failed lookup. Do not offer a conversation that cannot be
-  // proved external.
-  if (members === undefined || !hasExternalMember(members)) return undefined;
+  // proved external, but count it as denied rather than ineligible: the reader
+  // never saw a member list to classify.
+  if (members === undefined) {
+    args.stats.denied += 1;
+    return undefined;
+  }
+  if (!hasExternalMember(members)) {
+    args.stats.ineligible += 1;
+    return undefined;
+  }
 
   const prefix =
     args.teamName === undefined || args.teamName === ""
@@ -173,8 +386,9 @@ async function channelDescriptor(
 
   return {
     conversationId: channelConversationId(args.teamId, args.channelId),
-    conversationKind: "shared_channel",
+    conversationKind: isPrivate ? "private_channel" : "shared_channel",
     label: prefix,
+    ...(isPrivate ? { isPrivate: true } : {}),
     isMember: true,
     memberCount: members.length,
   };
@@ -188,16 +402,22 @@ async function chatDescriptor(
     topic?: string;
     tenantId?: string;
     guard: () => boolean;
+    stats: DiscoveryStats;
   }
 ): Promise<TeamsConversationDescriptor | undefined> {
+  args.stats.chats += 1;
   const conversationKind: ConversationKind | undefined =
     args.chatType === "oneOnOne"
       ? "direct_chat"
       : args.chatType === "group"
         ? "group_chat"
         : undefined;
-  // Meeting and unknownFutureValue chats are out of scope in v1.
-  if (conversationKind === undefined) return undefined;
+  // Meeting and unknownFutureValue chats are out of scope in v1. They were
+  // examined, so they count as ineligible rather than unreadable.
+  if (conversationKind === undefined) {
+    args.stats.ineligible += 1;
+    return undefined;
+  }
 
   const session = teamsSession(ctx);
   const members = await fetchConversationMembers(
@@ -205,7 +425,14 @@ async function chatDescriptor(
     chatMembersUrl(args.chatId),
     { ...(args.tenantId === undefined ? {} : { tenantId: args.tenantId }), guard: args.guard }
   );
-  if (members === undefined || !hasExternalMember(members)) return undefined;
+  if (members === undefined) {
+    args.stats.denied += 1;
+    return undefined;
+  }
+  if (!hasExternalMember(members)) {
+    args.stats.ineligible += 1;
+    return undefined;
+  }
 
   const names = memberNames(members);
   const label =
@@ -235,9 +462,11 @@ export async function listEligibleConversations(
   const session = teamsSession(ctx);
   const tenantId = ctx.metadata["tid"]?.trim();
   const counter = makeGuard();
+  const stats = emptyDiscoveryStats();
   const found: TeamsConversationDescriptor[] = [];
 
-  // Shared channels, including host teams of cross-tenant shared channels.
+  // Shared and private channels, including host teams of cross-tenant shared
+  // channels. Graph omits private channels the authorizing user cannot see.
   for await (const team of pagedGraphValues(session, associatedTeamsUrl(), {
     guard: counter.guard,
   })) {
@@ -245,19 +474,18 @@ export async function listEligibleConversations(
     if (teamId === undefined) continue;
 
     let teamName = asString(team["displayName"]);
-    let channels: Record<string, unknown>[];
+    let channels: TeamChannel[];
     try {
-      channels = [];
-      for await (const channel of pagedGraphValues(
+      channels = await collectTeamChannels(
         session,
-        teamChannelsUrl(teamId),
-        { guard: counter.guard }
-      )) {
-        channels.push(channel);
-      }
+        teamId,
+        counter.guard,
+        stats
+      );
     } catch (error) {
       // A 403 on a cross-tenant host team is skipped, not read as "internal".
       if (isUnreadable(error)) {
+        stats.denied += 1;
         console.warn(
           `[teams] Skipping team ${teamId}: ${
             error instanceof Error ? error.message : "provider rejected it"
@@ -267,6 +495,8 @@ export async function listEligibleConversations(
       }
       throw error;
     }
+
+    stats.teams += 1;
 
     if (teamName === undefined) {
       try {
@@ -278,13 +508,10 @@ export async function listEligibleConversations(
     }
 
     for (const channel of channels) {
-      const channelId = asString(channel["id"]);
-      const channelName = asString(channel["displayName"]);
-      const membershipType = asString(channel["membershipType"]);
+      const { channelId, channelName, membershipType } = channel;
       if (
-        channelId === undefined ||
         channelName === undefined ||
-        membershipType !== "shared"
+        (membershipType !== "shared" && membershipType !== "private")
       ) {
         continue;
       }
@@ -294,13 +521,16 @@ export async function listEligibleConversations(
           teamId,
           channelId,
           channelName,
+          membershipType,
           ...(teamName === undefined ? {} : { teamName }),
           ...(tenantId === undefined || tenantId === "" ? {} : { tenantId }),
           guard: counter.guard,
+          stats,
         });
         if (descriptor !== undefined) found.push(descriptor);
       } catch (error) {
         if (isUnreadable(error)) {
+          stats.denied += 1;
           console.warn(
             `[teams] Skipping channel ${channelId}: ${
               error instanceof Error ? error.message : "provider rejected it"
@@ -317,6 +547,7 @@ export async function listEligibleConversations(
   for await (const chat of pagedGraphValues(session, chatsUrl(), {
     guard: counter.guard,
   })) {
+    stats.rawChats += 1;
     const chatId = asString(chat["id"]);
     const chatType = asString(chat["chatType"]);
     if (chatId === undefined || chatType === undefined) continue;
@@ -330,10 +561,12 @@ export async function listEligibleConversations(
           : { topic: asString(chat["topic"]) as string }),
         ...(tenantId === undefined || tenantId === "" ? {} : { tenantId }),
         guard: counter.guard,
+        stats,
       });
       if (descriptor !== undefined) found.push(descriptor);
     } catch (error) {
       if (isUnreadable(error)) {
+        stats.denied += 1;
         console.warn(
           `[teams] Skipping chat ${chatId}: ${
             error instanceof Error ? error.message : "provider rejected it"
@@ -343,6 +576,22 @@ export async function listEligibleConversations(
       }
       throw error;
     }
+  }
+
+  const eligible = found.length;
+  // One anonymous summary line, only when it can help: an empty result or a
+  // partial read. It never carries ids, labels, names, or token material.
+  if (eligible === 0 || stats.denied > 0) {
+    console.warn(
+      `[teams] discovery { teams: ${stats.teams}, rawChannels: ${stats.rawChannels}, standard: ${stats.standard}, private: ${stats.private}, shared: ${stats.shared}, unknownType: ${stats.unknownType}, missingFields: ${stats.missingFields}, channels: ${stats.channels}, rawChats: ${stats.rawChats}, chats: ${stats.chats}, denied: ${stats.denied}, ineligible: ${stats.ineligible}, eligible: ${eligible} }`
+    );
+  }
+  // Only a total denial is actionable. A partial read returns the rows that did
+  // work and leaves the warning in the log.
+  if (eligible === 0 && stats.denied > 0) {
+    throw new Error(
+      `Microsoft Teams denied ${stats.denied} discovery request(s). Verify tenant-wide admin consent for Channel.ReadBasic.All, ChannelMember.Read.All, and Chat.Read, and confirm TEAMS_CLIENT_ID matches the consented app.`
+    );
   }
 
   return found.sort((a, b) => a.label.localeCompare(b.label));
@@ -358,7 +607,8 @@ export async function listEligibleConversations(
  */
 export async function listConversationMembers(
   ctx: SessionContext,
-  conversationId: string
+  conversationId: string,
+  conversationKind?: ConversationKind
 ): Promise<ConversationMemberSnapshot[] | undefined> {
   const key = parseConversationKey(conversationId);
   if (key === undefined) return undefined;
@@ -368,12 +618,17 @@ export async function listConversationMembers(
   const counter = makeGuard();
   const url =
     key.kind === "channel"
-      ? channelMembersUrl(key.teamId, key.channelId)
+      ? // Private channels have direct members only; default new or unknown
+        // mappings to `allMembers`, which is the backward-compatible shared path.
+        channelMembersUrl(key.teamId, key.channelId, {
+          direct: conversationKind === "private_channel",
+        })
       : chatMembersUrl(key.chatId);
 
   return fetchConversationMembers(session, url, {
     ...(tenantId === undefined || tenantId === "" ? {} : { tenantId }),
     guard: counter.guard,
+    ...(conversationKind === "private_channel" ? { resolveGuest: true } : {}),
   });
 }
 
@@ -399,6 +654,8 @@ export async function validateConversationForMapping(
   const session = teamsSession(ctx);
   const tenantId = ctx.metadata["tid"]?.trim();
   const counter = makeGuard();
+  // Validation is one conversation, so the discovery counters are throwaway.
+  const stats = emptyDiscoveryStats();
 
   try {
     if (key.kind === "channel") {
@@ -406,10 +663,11 @@ export async function validateConversationForMapping(
       if (raw === undefined) {
         return { ok: false, error: "Microsoft Teams returned no channel details" };
       }
-      if (asString(raw["membershipType"]) !== "shared") {
+      const membershipType = asString(raw["membershipType"]);
+      if (membershipType !== "shared" && membershipType !== "private") {
         return {
           ok: false,
-          error: "Only shared channels are eligible in this version.",
+          error: "Only shared or private channels are eligible in this version.",
         };
       }
 
@@ -430,15 +688,17 @@ export async function validateConversationForMapping(
         teamId: key.teamId,
         channelId: key.channelId,
         channelName,
+        membershipType,
         ...(teamName === undefined ? {} : { teamName }),
         ...(tenantId === undefined || tenantId === "" ? {} : { tenantId }),
         guard: counter.guard,
+        stats,
       });
       return descriptor === undefined
         ? {
             ok: false,
             error:
-              "This conversation is not eligible: it is not a shared channel with an external person.",
+              "This conversation is not eligible: it is not a shared or private channel with an external person.",
           }
         : { ok: true, conversation: descriptor };
     }
@@ -460,6 +720,7 @@ export async function validateConversationForMapping(
         : { topic: asString(raw["topic"]) as string }),
       ...(tenantId === undefined || tenantId === "" ? {} : { tenantId }),
       guard: counter.guard,
+      stats,
     });
     return descriptor === undefined
       ? {

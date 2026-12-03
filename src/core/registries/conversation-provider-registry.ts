@@ -24,8 +24,10 @@ export interface ConversationProviderAdapter {
   readonly label: string;
   /** Link that starts a fresh authorization for this provider. */
   connectHref(integrationId: string): string;
-  /** Provider-aware copy for the stored kind. */
-  readonly kindLabels: Readonly<Record<ConversationKind, ConversationKindLabel>>;
+  /** Provider-aware copy for the stored kind. Partial because a provider does not emit every kind. */
+  readonly kindLabels: Readonly<
+    Partial<Record<ConversationKind, ConversationKindLabel>>
+  >;
   listEligibleConversations(
     ctx: SessionContext
   ): Promise<ConversationDescriptor[]>;
@@ -39,7 +41,8 @@ export interface ConversationProviderAdapter {
   /** `undefined` means the lookup failed and the stored snapshot must survive. */
   listConversationMembers(
     ctx: SessionContext,
-    conversationId: string
+    conversationId: string,
+    conversationKind?: ConversationKind
   ): Promise<ConversationMemberSnapshot[] | undefined>;
   /** Copy shown when no eligible conversations exist. */
   readonly emptyCopy: string;

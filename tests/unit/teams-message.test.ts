@@ -72,11 +72,29 @@ describe("Teams conversation identity", () => {
       teamId: "team-1",
       channelId: "channel-1",
     });
+    // Short synthetic ids still parse.
     expect(parseConversationKey("chat:chat-1")).toEqual({
       kind: "chat",
       chatId: "chat-1",
     });
+  });
+
+  it("round-trips real Graph chat ids containing ':' and '@'", () => {
+    for (const chatId of [
+      "19:b8577894a63548969c5c92bb9c80c5e1@thread.v2",
+      "19:8b081ef6-4792-4def-b2c9-c363a1bf41d5_877192bd-9183-47d3-a74c-8aa0426716cf@unq.gbl.spaces",
+    ]) {
+      expect(parseConversationKey(`chat:${chatId}`)).toEqual({
+        kind: "chat",
+        chatId,
+      });
+    }
+  });
+
+  it("rejects malformed ids and empty parts", () => {
     expect(parseConversationKey("chat:")).toBeUndefined();
+    expect(parseConversationKey("channel::channel")).toBeUndefined();
+    expect(parseConversationKey("channel:team:")).toBeUndefined();
     expect(parseConversationKey("C123")).toBeUndefined();
   });
 

@@ -1077,9 +1077,13 @@ either, and a reader must not "fix" the redundancy by summing lines.
   them and no provider is offered for them. `communication` is no longer on this
   list: Gmail and Outlook sync address-matched email, while Slack and Microsoft
   Teams sync conversations a human explicitly mapped to a customer. Teams uses
-  delegated Microsoft Graph access, covers shared channels and 1:1/group chats
-  with at least one external participant, and requires admin consent (and, for
-  some tenants, protected-API approval for `ChannelMessage.Read.All`).
+  delegated Microsoft Graph access, covers shared and private channels plus
+  1:1/group chats with at least one external participant, and requires admin
+  consent (and, for some tenants, protected-API approval for
+  `ChannelMessage.Read.All`). A private channel is the lock-icon channel with
+  its own membership roster; it needs the authorizing teammate to be a member
+  and needs no extra consent or scopes. A General channel inside a team whose
+  privacy is Private is still a standard channel and remains out of scope.
   Disconnecting Teams removes only the local credential; Graph has no user-token
   revoke endpoint. `agreement` and `billing` are also built: Stripe and
   Chargebee ship handlers for all three commercial functions, and Metrifox ships

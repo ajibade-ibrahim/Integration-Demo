@@ -142,9 +142,9 @@ export default async function ConversationsPage({
         </h1>
         <p className="mt-1 max-w-3xl text-slate-600">
           Choose which {adapter.label} conversations belong to which customer.
-          Only mapped conversations are read. Coverage is exactly what the
-          authorizing teammate can see — a shared channel or a chat with an
-          external person.
+           Only mapped conversations are read. Coverage is exactly what the
+           authorizing teammate can see — a shared or private channel or a chat
+           with an external person.
         </p>
       </div>
 

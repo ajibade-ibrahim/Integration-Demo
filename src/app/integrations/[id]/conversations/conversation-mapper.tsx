@@ -48,7 +48,7 @@ export function ConversationMapper({
 }: {
   integrationId: string;
   providerLabel: string;
-  kindLabels: Readonly<Record<ConversationKind, KindLabel>>;
+  kindLabels: Readonly<Partial<Record<ConversationKind, KindLabel>>>;
   emptyCopy: string;
   rows: ConversationRow[];
   customers: CustomerChoice[];

@@ -194,7 +194,8 @@ export async function POST(
     try {
       members = await adapter.listConversationMembers(
         ctx,
-        validation.conversation.conversationId
+        validation.conversation.conversationId,
+        validation.conversation.conversationKind
       );
     } catch (error) {
       console.warn(

@@ -111,9 +111,12 @@ belongs to which customer. A human maps conversations to customers on the
 Conversations page, and only those conversations are read. Every message in a
 mapped conversation is attributed to that customer, with a best-effort contact
 match for the external author when the provider exposes their email. Slack
-offers shared channels, Connect DMs and group DMs; Teams offers shared channels
-and 1:1/group chats, and only when at least one human participant is external to
-the connection's tenant.
+offers shared channels, Connect DMs and group DMs; Teams offers shared and
+private channels plus 1:1/group chats, and only when at least one human
+participant is external to the connection's tenant. A Teams private channel is
+the lock-icon channel with its own membership roster, offered only when the
+authorizing teammate is a member of it. A General channel inside a team whose
+privacy is Private is still a standard channel and remains out of scope.
 
 The two shapes are stored separately rather than in one generic message table.
 Email has its own rows and address-participant rows; conversation providers have

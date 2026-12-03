@@ -33,6 +33,10 @@ export function conversationKindLabel(
     switch (kind) {
       case "shared_channel":
         return { singular: "Shared channel", plural: "Shared channels" };
+      case "private_channel":
+        // Slack does not emit this kind; its private channels are stored as
+        // `shared_channel`. Keep a label so exhaustive typing stays honest.
+        return { singular: "Private channel", plural: "Private channels" };
       case "direct_chat":
         return { singular: "Connect DM", plural: "Connect DMs" };
       case "group_chat":
@@ -43,6 +47,8 @@ export function conversationKindLabel(
   switch (kind) {
     case "shared_channel":
       return { singular: "Shared channel", plural: "Shared channels" };
+    case "private_channel":
+      return { singular: "Private channel", plural: "Private channels" };
     case "direct_chat":
       return { singular: "Direct chat", plural: "Direct chats" };
     case "group_chat":
@@ -59,9 +65,16 @@ export interface ConversationKindFilter {
 export function conversationKindFilters(
   providerName: string | undefined
 ): ConversationKindFilter[] {
+  // Slack does not emit `private_channel`, so showing that chip for Slack would
+  // offer a filter that can never match. The all-providers and Teams views keep
+  // it because Teams can produce it.
+  const kinds = CONVERSATION_KINDS.filter(
+    (kind) => kind !== "private_channel" || providerName !== "slack"
+  );
+
   return [
     { key: "all", label: "All" },
-    ...CONVERSATION_KINDS.map((kind) => ({
+    ...kinds.map((kind) => ({
       key: kind,
       label: conversationKindLabel(providerName, kind).plural,
       kind,

@@ -19,11 +19,16 @@ import { defaultMappingsFor } from "@/core/providers/defaults-registry";
 import { NON_EXPIRING_AT, saveToken } from "@/core/repositories/token-repository";
 import { createFakeClock } from "@/core/sync/clock";
 import { upsertConversationMapping } from "@/core/repositories/conversation-mapping-repository";
+import { findConversationForUser } from "@/core/repositories/conversation-repository";
 import { prisma } from "@/lib/prisma";
 
 const USER_ID = "user-teams-sync";
 const INTEGRATION_ID = "integration-teams-sync";
 const GRAPH = "https://graph.microsoft.com/v1.0";
+
+/** A real-shaped Graph chat id: it contains both ':' and '@'. */
+const CHAT_ID = "19:b8577894a63548969c5c92bb9c80c5e1@thread.v2";
+const CHAT_PATH = encodeURIComponent(CHAT_ID);
 
 const server = setupServer();
 
@@ -32,6 +37,7 @@ const TENANT = "T1";
 let channelRoot: Record<string, unknown>;
 let channelReplies: unknown[];
 let chatMessages: unknown[];
+let chatMessageRequestPath: string | undefined;
 
 beforeAll(async () => {
   process.env["TEAMS_API_BASE"] = GRAPH;
@@ -120,10 +126,13 @@ function serveGraph(): void {
     http.get(`${GRAPH}/teams/teamA/channels/chanA/allMembers`, () =>
       json({ value: members() })
     ),
-    http.get(`${GRAPH}/chats/chatA/messages`, () =>
-      json({ value: chatMessages })
-    ),
-    http.get(`${GRAPH}/chats/chatA/members`, () => json({ value: members() }))
+    http.get(`${GRAPH}/chats/${CHAT_PATH}/messages`, ({ request }) => {
+      chatMessageRequestPath = new URL(request.url).pathname;
+      return json({ value: chatMessages });
+    }),
+    http.get(`${GRAPH}/chats/${CHAT_PATH}/members`, () =>
+      json({ value: members() })
+    )
   );
 }
 
@@ -214,13 +223,14 @@ describe("a Microsoft Teams communication sync", () => {
     });
     await upsertConversationMapping({
       integrationId: INTEGRATION_ID,
-      conversationId: "chat:chatA",
+      conversationId: `chat:${CHAT_ID}`,
       kind: "direct_chat",
       label: "Chat with Alice",
       customerId: acmeId,
     });
 
     serveGraph();
+    chatMessageRequestPath = undefined;
     const result = await syncAt("2026-02-01T12:00:00Z");
 
     expect(result.status).toBe("success");
@@ -265,7 +275,7 @@ describe("a Microsoft Teams communication sync", () => {
     });
 
     const chat = messages.find(
-      (row) => row.externalSourceId === "chat:chatA:c1"
+      (row) => row.externalSourceId === `chat:${CHAT_ID}:c1`
     );
     expect(chat).toMatchObject({
       authorId: "alice",
@@ -273,6 +283,30 @@ describe("a Microsoft Teams communication sync", () => {
       direction: "received",
       bodyText: "Hello from Teams",
     });
+
+    // The request path is percent-encoded on the wire and must decode back to
+    // the full provider id; a double-encoded path would never reach this chat.
+    expect(chatMessageRequestPath).toBeDefined();
+    expect(decodeURIComponent(chatMessageRequestPath ?? "")).toContain(
+      `/chats/${CHAT_ID}/messages`
+    );
+
+    // The detail read is the UI's source of truth for the stored provider id.
+    const chatMapping = await prisma.conversationMapping.findUniqueOrThrow({
+      where: {
+        integrationId_conversationId: {
+          integrationId: INTEGRATION_ID,
+          conversationId: `chat:${CHAT_ID}`,
+        },
+      },
+    });
+    const detail = await findConversationForUser(chatMapping.id, USER_ID);
+    expect(detail?.conversationId).toBe(`chat:${CHAT_ID}`);
+    expect(
+      detail?.threads.flatMap((thread) =>
+        thread.messages.map((message) => message.externalSourceId)
+      )
+    ).toContain(`chat:${CHAT_ID}:c1`);
 
     const members = await prisma.conversationMember.findMany({
       where: { integrationId: INTEGRATION_ID },
@@ -290,12 +324,123 @@ describe("a Microsoft Teams communication sync", () => {
     ).toEqual(["alice", "alice"]);
   });
 
+  it("syncs a private channel through /members with its guest snapshot", async () => {
+    await connect();
+    const acmeId = await seedParties();
+    await upsertConversationMapping({
+      integrationId: INTEGRATION_ID,
+      conversationId: "channel:teamA:chanPrivate",
+      kind: "private_channel",
+      label: "Acme Team / Private",
+      customerId: acmeId,
+    });
+
+    let directMembersRequested = false;
+    let allMembersRequested = false;
+    const privateRoot = message("p1", "me", "Private internal note", {
+      created: "2026-01-18T10:00:00Z",
+    });
+    const privateReplies = [
+      message("pr1", "carol", "Private reply from guest", {
+        created: "2026-01-19T10:00:00Z",
+        replyToId: "p1",
+      }),
+    ];
+
+    server.use(
+      http.get(`${GRAPH}/users/me`, () =>
+        json({
+          id: "me",
+          displayName: "Me",
+          mail: "me@our-company.example",
+        })
+      ),
+      http.get(`${GRAPH}/users/carol`, () =>
+        HttpResponse.json({ error: { code: "Forbidden" } }, { status: 403 })
+      ),
+      http.get(`${GRAPH}/teams/teamA/channels/chanPrivate/messages`, () =>
+        json({ value: [privateRoot] })
+      ),
+      http.get(`${GRAPH}/teams/teamA/channels/chanPrivate/messages/p1/replies`, () =>
+        json({ value: privateReplies })
+      ),
+      http.get(`${GRAPH}/teams/teamA/channels/chanPrivate/members`, () => {
+        directMembersRequested = true;
+        return json({
+          value: [
+            { userId: "me", displayName: "Me", tenantId: TENANT, roles: [] },
+            {
+              userId: "carol",
+              displayName: "Carol Guest",
+              tenantId: TENANT,
+              roles: ["guest"],
+            },
+          ],
+        });
+      }),
+      http.get(`${GRAPH}/teams/teamA/channels/chanPrivate/allMembers`, () => {
+        allMembersRequested = true;
+        return json({ value: [] });
+      })
+    );
+
+    const result = await syncAt("2026-02-01T12:00:00Z");
+
+    expect(result.status).toBe("success");
+    expect(directMembersRequested).toBe(true);
+    expect(allMembersRequested).toBe(false);
+    expect(result.recordCounts.conversationMessage).toBe(2);
+
+    const mapping = await prisma.conversationMapping.findUniqueOrThrow({
+      where: {
+        integrationId_conversationId: {
+          integrationId: INTEGRATION_ID,
+          conversationId: "channel:teamA:chanPrivate",
+        },
+      },
+    });
+    expect(mapping.conversationKind).toBe("private_channel");
+
+    const rows = await prisma.conversationMessage.findMany({
+      where: { integrationId: INTEGRATION_ID },
+      orderBy: { externalSourceId: "asc" },
+    });
+    expect(rows.map((row) => row.externalSourceId)).toEqual([
+      "channel:teamA:chanPrivate:p1",
+      "channel:teamA:chanPrivate:p1:reply:pr1",
+    ]);
+
+    const reply = rows.find((row) =>
+      row.externalSourceId.endsWith(":reply:pr1")
+    );
+    expect(reply).toMatchObject({
+      authorId: "carol",
+      authorName: "Carol Guest",
+      authorIsExternal: true,
+      threadRootId: "p1",
+      direction: "received",
+      bodyText: "Private reply from guest",
+    });
+
+    const members = await prisma.conversationMember.findMany({
+      where: { integrationId: INTEGRATION_ID },
+      orderBy: { providerUserId: "asc" },
+    });
+    expect(members.map((member) => member.providerUserId)).toEqual([
+      "carol",
+      "me",
+    ]);
+    expect(
+      members.find((member) => member.providerUserId === "carol")
+    ).toMatchObject({ name: "Carol Guest", isExternal: true });
+  });
+
   it("tombstones a deleted message without deleting the row or its author", async () => {
     await connect();
     const acmeId = await seedParties();
     await upsertConversationMapping({
       integrationId: INTEGRATION_ID,
-      conversationId: "chat:chatA",
+      conversationId: `chat:${CHAT_ID}`,
       kind: "direct_chat",
       label: "Chat with Alice",
       customerId: acmeId,
@@ -319,7 +464,7 @@ describe("a Microsoft Teams communication sync", () => {
       where: {
         integrationId_externalSourceId: {
           integrationId: INTEGRATION_ID,
-          externalSourceId: "chat:chatA:c1",
+          externalSourceId: `chat:${CHAT_ID}:c1`,
         },
       },
     });
@@ -350,7 +495,7 @@ describe("a Microsoft Teams communication sync", () => {
     });
     await upsertConversationMapping({
       integrationId: INTEGRATION_ID,
-      conversationId: "chat:chatA",
+      conversationId: `chat:${CHAT_ID}`,
       kind: "direct_chat",
       label: "Chat with Alice",
       customerId: acmeId,
@@ -358,7 +503,7 @@ describe("a Microsoft Teams communication sync", () => {
 
     serveGraph();
     server.use(
-      http.get(`${GRAPH}/chats/chatA/messages`, () =>
+      http.get(`${GRAPH}/chats/${CHAT_PATH}/messages`, () =>
         HttpResponse.json({ error: { code: "Forbidden" } }, { status: 403 })
       )
     );
@@ -383,7 +528,7 @@ describe("a Microsoft Teams communication sync", () => {
     const acmeId = await seedParties();
     await upsertConversationMapping({
       integrationId: INTEGRATION_ID,
-      conversationId: "chat:chatA",
+      conversationId: `chat:${CHAT_ID}`,
       kind: "direct_chat",
       label: "Chat with Alice",
       customerId: acmeId,
@@ -398,11 +543,11 @@ describe("a Microsoft Teams communication sync", () => {
 
     // Members are readable; the message lists are not.
     server.use(
-      http.get(`${GRAPH}/chats/chatA/members`, () => json({ value: members() })),
+      http.get(`${GRAPH}/chats/${CHAT_PATH}/members`, () => json({ value: members() })),
       http.get(`${GRAPH}/teams/teamA/channels/chanA/allMembers`, () =>
         json({ value: members() })
       ),
-      http.get(`${GRAPH}/chats/chatA/messages`, () =>
+      http.get(`${GRAPH}/chats/${CHAT_PATH}/messages`, () =>
         HttpResponse.json({ error: { code: "Forbidden" } }, { status: 403 })
       ),
       http.get(`${GRAPH}/teams/teamA/channels/chanA/messages`, () =>

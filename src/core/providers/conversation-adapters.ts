@@ -31,7 +31,10 @@ export const slackConversationAdapter: ConversationProviderAdapter = {
   },
   listEligibleConversations: listSlackConversations,
   validateConversationForMapping: validateSlackConversation,
-  listConversationMembers: listSlackMembers,
+  // The adapter's optional kind is Teams-only; Slack's third parameter is a
+  // user cache, so wrap it to keep the shared interface honest.
+  listConversationMembers: (ctx, conversationId) =>
+    listSlackMembers(ctx, conversationId),
   emptyCopy:
     "No eligible Slack conversations were found. A shared channel, an external DM, or a group DM with an external person is required. Private shared channels the authorizing user is not in are not offered.",
 };
@@ -42,6 +45,7 @@ export const teamsConversationAdapter: ConversationProviderAdapter = {
   connectHref: (integrationId) => connectHrefFor(TEAMS_PROVIDER_NAME, integrationId),
   kindLabels: {
     shared_channel: { singular: "Shared channel", plural: "Shared channels" },
+    private_channel: { singular: "Private channel", plural: "Private channels" },
     direct_chat: { singular: "Direct chat", plural: "Direct chats" },
     group_chat: { singular: "Group chat", plural: "Group chats" },
   },
@@ -49,5 +53,5 @@ export const teamsConversationAdapter: ConversationProviderAdapter = {
   validateConversationForMapping: validateTeamsConversation,
   listConversationMembers: listTeamsMembers,
   emptyCopy:
-    "No eligible Microsoft Teams conversations were found. A shared channel or a chat with an external person is required. Standard and private channels are not offered in this version.",
+    "No eligible Microsoft Teams conversations were found. Only private channels (lock icon), shared channels, and chats with external people are eligible. A General channel in a private team is standard and is not eligible. Private channels the authorizing user is not in are not offered. Check the server log for a discovery summary.",
 };

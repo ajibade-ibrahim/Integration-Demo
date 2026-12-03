@@ -3,7 +3,9 @@ import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 
 import {
+  channelMembersUrl,
   channelMessagesUrl,
+  chatMembersUrl,
   chatMessagesUrl,
   pagedGraphValues,
   TEAMS_MESSAGE_HEADERS,
@@ -49,6 +51,23 @@ describe("Teams Graph URLs", () => {
     expect(decodeURIComponent(url)).toContain(
       "lastModifiedDateTime ge 2026-01-01T00:00:00.000Z"
     );
+  });
+
+  it("does not project derived fields from conversationMember collections", () => {
+    const privateUrl = channelMembersUrl("team", "channel", { direct: true });
+    expect(privateUrl).toContain("/members?$top=100");
+    expect(privateUrl).not.toContain("$select");
+    expect(privateUrl).not.toContain("userId");
+
+    const sharedUrl = channelMembersUrl("team", "channel");
+    expect(sharedUrl).toContain("/allMembers");
+    expect(sharedUrl).not.toContain("$top");
+    expect(sharedUrl).not.toContain("$select");
+
+    const chatUrl = chatMembersUrl("chat");
+    expect(chatUrl).toContain("/members?$top=100");
+    expect(chatUrl).not.toContain("$select");
+    expect(chatUrl).not.toContain("userId");
   });
 });
 

@@ -282,7 +282,13 @@ export const teamsCommunicationHandler: SyncHandler = {
 
       attempted += 1;
 
-      const members = await listConversationMembers(ctx, mapping.conversationId);
+      // A private channel shares the whole channel path below; only the member
+      // endpoint and kind label differ, so `conversationKind` selects `/members`.
+      const members = await listConversationMembers(
+        ctx,
+        mapping.conversationId,
+        mapping.conversationKind
+      );
 
       try {
         if (key.kind === "channel") {
