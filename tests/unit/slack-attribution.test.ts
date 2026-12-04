@@ -5,7 +5,7 @@ import type {
   KnownPartyCandidate,
 } from "@/core/communication/known-parties";
 import { matchAuthorContactsForCustomer } from "@/core/communication/matching";
-import type { SlackConversationMappingView } from "@/core/communication/types";
+import type { ConversationMappingView } from "@/core/communication/types";
 import { buildSlackAttribution } from "@/core/providers/slack/communication-handler";
 
 function candidate(
@@ -38,7 +38,7 @@ function parties(input: {
   };
 }
 
-const MAPPING: SlackConversationMappingView = {
+const MAPPING: ConversationMappingView = {
   mappingId: "mapping-1",
   conversationId: "C-shared",
   conversationKind: "shared_channel",
@@ -80,7 +80,7 @@ describe("conversation-mapped attribution", () => {
     });
 
     expect(attribution).toMatchObject({
-      kind: "slack",
+      kind: "conversation",
       mappingId: "mapping-1",
       customerId: "customer-a",
       authorExternal: false,
@@ -154,7 +154,7 @@ describe("conversation-mapped attribution", () => {
 
   it("passes the member snapshot through, preserving the empty case", () => {
     const members = [
-      { slackUserId: "U-alice", name: "Alice", isExternal: true },
+      { providerUserId: "U-alice", name: "Alice", isExternal: true },
     ];
 
     expect(

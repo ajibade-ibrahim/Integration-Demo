@@ -148,7 +148,7 @@ const FUNCTION_OBJECTS: Readonly<Record<string, readonly TargetObject[]>> = {
   // Two source-specific objects, and the function depends on identity having
   // written customers and contacts before it runs: known parties are read from
   // those rows. A provider's handler declares only the one it writes.
-  communication: ["emailMessage", "slackMessage"],
+  communication: ["emailMessage", "conversationMessage"],
 };
 
 /**

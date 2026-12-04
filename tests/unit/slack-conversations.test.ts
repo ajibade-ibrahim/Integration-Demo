@@ -150,8 +150,8 @@ describe("Slack conversation eligibility", () => {
     expect(conversations.map((c) => c.conversationKind)).toEqual([
       "shared_channel",
       "shared_channel",
-      "connect_dm",
-      "group_dm",
+      "direct_chat",
+      "group_chat",
     ]);
     expect(conversations.find((c) => c.conversationId === "C-public")).toMatchObject({
       label: "#acme-support",
@@ -239,17 +239,17 @@ describe("Slack conversation members", () => {
     const snapshot = await listConversationMembers(ctx(), "C-public");
 
     expect(pages).toEqual(["", "page-2"]);
-    expect(snapshot?.map((member) => member.slackUserId)).toEqual([
+    expect(snapshot?.map((member) => member.providerUserId)).toEqual([
       "U-me",
       "U-alice",
     ]);
-    expect(snapshot?.find((member) => member.slackUserId === "U-me")).toMatchObject({
+    expect(snapshot?.find((member) => member.providerUserId === "U-me")).toMatchObject({
       name: "Me",
       email: "me@our-company.example",
       isExternal: false,
     });
     expect(
-      snapshot?.find((member) => member.slackUserId === "U-alice")
+      snapshot?.find((member) => member.providerUserId === "U-alice")
     ).toMatchObject({
       name: "Alice External",
       email: "alice@acme.example",

@@ -86,10 +86,10 @@ export function parsePage(raw: string | undefined): number {
  * a hand-typed `/customers` should not be two different addresses for the same
  * rows.
  *
- * `kind` is the Slack tab's conversation-kind filter. It lives here rather than
- * in that page because the pager and the tab links have to clear it or carry it
- * consistently: a chip click must reset to page 1, and a pager link must keep
- * the chip that is active.
+ * `kind` and `provider` are the conversations tab's filters. They live here
+ * rather than in that page because the pager and the tab links have to clear
+ * them or carry them consistently: a chip click must reset to page 1, and a
+ * pager link must keep the chip that is active.
  */
 export function buildDataHref(
   path: DataPagePath,
@@ -98,6 +98,7 @@ export function buildDataHref(
     integration?: string;
     page?: number;
     kind?: string;
+    provider?: string;
   }
 ): string {
   const search = new URLSearchParams();
@@ -110,6 +111,9 @@ export function buildDataHref(
   }
   if (params.kind !== undefined && params.kind !== "") {
     search.set("kind", params.kind);
+  }
+  if (params.provider !== undefined && params.provider !== "") {
+    search.set("provider", params.provider);
   }
   if (params.page !== undefined && params.page > 1) {
     search.set("page", String(params.page));

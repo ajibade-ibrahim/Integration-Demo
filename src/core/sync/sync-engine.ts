@@ -30,12 +30,12 @@ import {
   type IntegrationRecord,
 } from "../repositories/integration-repository";
 import { pruneEmailMessagesForIntegration } from "../repositories/email-message-repository";
-import { pruneSlackMessagesForIntegration } from "../repositories/slack-conversation-repository";
+import { pruneConversationMessagesForIntegration } from "../repositories/conversation-repository";
 import { findMappings } from "../repositories/mapping-repository";
 import {
-  listSlackConversationMappings,
-  listSlackThreadRoots,
-} from "../repositories/slack-conversation-mapping-repository";
+  listConversationMappings,
+  listConversationThreadRoots,
+} from "../repositories/conversation-mapping-repository";
 import {
   writeJsonArray,
   writeJsonCounts,
@@ -499,21 +499,21 @@ async function runStreamingFunction(
   // only for a conversation-scoped handler so an address-matched provider never
   // pays for a query it cannot use.
   const conversationScoped = handler.conversationScoped === true;
-  const slackConversationMappings = conversationScoped
-    ? await listSlackConversationMappings(integration.id)
+  const conversationMappings = conversationScoped
+    ? await listConversationMappings(integration.id)
     : undefined;
 
   // Tracked roots are only needed on an incremental run: a full run reads the
   // whole retained window anyway. Loading them eagerly is what lets a reply to
   // an older thread be discovered without scanning the conversation's entire
   // history.
-  const slackThreadRoots =
-    slackConversationMappings !== undefined &&
+  const conversationThreadRoots =
+    conversationMappings !== undefined &&
     !full &&
-    slackConversationMappings.length > 0
-      ? await listSlackThreadRoots(
+    conversationMappings.length > 0
+      ? await listConversationThreadRoots(
           integration.id,
-          slackConversationMappings.map((mapping) => mapping.conversationId)
+          conversationMappings.map((mapping) => mapping.conversationId)
         )
       : undefined;
 
@@ -525,12 +525,12 @@ async function runStreamingFunction(
     clock,
     knownParties,
     communicationWindowStart: windowStart,
-    ...(slackConversationMappings === undefined
+    ...(conversationMappings === undefined
       ? {}
-      : { slackConversationMappings }),
-    ...(slackThreadRoots === undefined
+      : { conversationMappings }),
+    ...(conversationThreadRoots === undefined
       ? {}
-      : { slackThreadRoots }),
+      : { conversationThreadRoots }),
     ...(canRefresh(integration.providerName)
       ? {
           refreshAccessToken: async () => {
@@ -652,16 +652,16 @@ async function runStreamingFunction(
   );
   if (!recorded) return;
 
-  // Prune only the message tables this handler actually writes. Slack member
-  // snapshots are configuration-like and are never pruned.
+  // Prune only the message tables this handler actually writes. Conversation
+  // member snapshots are configuration-like and are never pruned.
   const cutoff = retentionCutoff(now);
   for (const object of handler.objects) {
     if (object === "emailMessage") {
       const pruned = await pruneEmailMessagesForIntegration(integration.id, cutoff);
       const entry = coverage.objects.find((candidate) => candidate.object === object);
       if (entry !== undefined) entry.pruned = pruned;
-    } else if (object === "slackMessage") {
-      const pruned = await pruneSlackMessagesForIntegration(integration.id, cutoff);
+    } else if (object === "conversationMessage") {
+      const pruned = await pruneConversationMessagesForIntegration(integration.id, cutoff);
       const entry = coverage.objects.find((candidate) => candidate.object === object);
       if (entry !== undefined) entry.pruned = pruned;
     }

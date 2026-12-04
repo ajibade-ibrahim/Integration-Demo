@@ -90,7 +90,7 @@ const OBJECT_LABELS: Record<string, [singular: string, plural: string]> = {
   invoiceLine: ["invoice line", "invoice lines"],
   payment: ["payment", "payments"],
   emailMessage: ["email message", "email messages"],
-  slackMessage: ["Slack message", "Slack messages"],
+  conversationMessage: ["conversation message", "conversation messages"],
 };
 
 const FUNCTION_LABELS: Record<string, string> = {

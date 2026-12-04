@@ -357,22 +357,34 @@ export function decodeIdToken(idToken: string): Record<string, string> {
 
 const GRAPH_SCOPE_PREFIX = "https://graph.microsoft.com/";
 
+/**
+ * Canonical casing for every Graph permission this platform requests.
+ *
+ * Microsoft returns permission names in inconsistent casing, while
+ * `scopesAreCovered` compares exact strings. Keyed by lower case, with the
+ * canonical spelling as the value.
+ */
+const GRAPH_PERMISSIONS: Record<string, string> = {
+  "user.read": "User.Read",
+  "user.read.all": "User.Read.All",
+  "mail.read": "Mail.Read",
+  "team.readbasic.all": "Team.ReadBasic.All",
+  "channel.readbasic.all": "Channel.ReadBasic.All",
+  "channelmember.read.all": "ChannelMember.Read.All",
+  "channelmessage.read.all": "ChannelMessage.Read.All",
+  "chat.read": "Chat.Read",
+};
+
 function canonicalScope(scope: string): string {
   const lower = scope.toLowerCase();
-  switch (lower) {
-    case "user.read":
-    case "https://graph.microsoft.com/user.read":
-      return `${GRAPH_SCOPE_PREFIX}User.Read`;
-    case "mail.read":
-    case "https://graph.microsoft.com/mail.read":
-      return `${GRAPH_SCOPE_PREFIX}Mail.Read`;
-    case "openid":
-      return "openid";
-    case "offline_access":
-      return "offline_access";
-    default:
-      return scope;
-  }
+  if (lower === "openid") return "openid";
+  if (lower === "offline_access") return "offline_access";
+
+  const prefixed = lower.startsWith(GRAPH_SCOPE_PREFIX)
+    ? lower.slice(GRAPH_SCOPE_PREFIX.length)
+    : lower;
+  const canonical = GRAPH_PERMISSIONS[prefixed];
+  return canonical === undefined ? scope : `${GRAPH_SCOPE_PREFIX}${canonical}`;
 }
 
 /**

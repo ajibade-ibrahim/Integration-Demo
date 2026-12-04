@@ -57,9 +57,9 @@ import type { MappedRecord } from "../types/mapping";
 import type { ExternalRefs } from "../types/registry";
 import type {
   CommunicationAttribution,
+  ConversationAttribution,
   EmailAttribution,
   EmailMessageRole,
-  SlackAttribution,
 } from "../communication/types";
 import { EMAIL_MESSAGE_ROLES } from "../communication/types";
 import { readJsonObject, writeJsonArray, writeJsonObject } from "../repositories/json-column";
@@ -3170,13 +3170,19 @@ export async function writeEmailMessagePage(
 }
 
 /**
- * Write one streamed page of Slack messages and refresh member snapshots.
+ * Write one streamed page of conversation messages and refresh member
+ * snapshots.
  *
- * A Slack message has no participant rows. Its customer is the mapping's, its
- * author contact is a single nullable foreign key, and the conversation's people
- * live in `SlackConversationMember`.
+ * A conversation message has no participant rows. Its customer is the mapping's,
+ * its author contact is a single nullable foreign key, and the conversation's
+ * people live in `ConversationMember`.
+ *
+ * A tombstone (`attribution.deletedAt`) updates an existing row only: it sets
+ * the tombstone and clears body/snippet, but never creates a row for a message
+ * that was never ingested and never requires an author id. A live message
+ * clears any previous tombstone.
  */
-export async function writeSlackMessagePage(
+export async function writeConversationMessagePage(
   integrationId: string,
   records: readonly CollectedRecord[]
 ): Promise<WriteOutcome> {
@@ -3188,57 +3194,95 @@ export async function writeSlackMessagePage(
   // means the lookup failed and the existing snapshot must survive.
   const membersByMapping = new Map<
     string,
-    NonNullable<SlackAttribution["conversationMembers"]>
+    NonNullable<ConversationAttribution["conversationMembers"]>
   >();
+
+  function recordMembers(
+    attribution: ConversationAttribution
+  ): void {
+    // Only a supplied snapshot is stored. `undefined` is a failed lookup and
+    // must leave the existing rows alone.
+    if (attribution.conversationMembers !== undefined) {
+      membersByMapping.set(
+        attribution.mappingId,
+        attribution.conversationMembers
+      );
+    }
+  }
 
   for (const { externalSourceId, mapped, attribution } of records) {
     if (externalSourceId === undefined || externalSourceId === "") {
       issues.push({
         sourceRecordId: "(unknown)",
-        targetObject: "slackMessage",
+        targetObject: "conversationMessage",
         reason: "Source record has no id",
         severity: "rejected",
       });
       continue;
     }
 
-    const slackAttribution =
-      attribution?.kind === "slack" ? attribution : undefined;
-    if (slackAttribution === undefined) {
+    const conversationAttribution =
+      attribution?.kind === "conversation" ? attribution : undefined;
+    if (conversationAttribution === undefined) {
       issues.push({
         sourceRecordId: externalSourceId,
-        targetObject: "slackMessage",
-        reason: "Slack message has no conversation mapping attribution",
+        targetObject: "conversationMessage",
+        reason: "Message has no conversation mapping attribution",
         severity: "rejected",
       });
       continue;
     }
 
+    if (conversationAttribution.deletedAt !== undefined) {
+      const deletedAt = parseDate(conversationAttribution.deletedAt);
+      if (deletedAt === null) {
+        issues.push({
+          sourceRecordId: externalSourceId,
+          targetObject: "conversationMessage",
+          reason: "Deleted-at timestamp is not a valid date",
+          severity: "warning",
+        });
+        recordMembers(conversationAttribution);
+        continue;
+      }
+
+      const updated = await prisma.conversationMessage.updateMany({
+        where: { integrationId, externalSourceId },
+        data: { deletedAt, bodyText: null, snippet: null },
+      });
+      // A tombstone for a message never ingested is not a new row. It is
+      // ignored, not rejected: the provider is allowed to report deletions for
+      // messages outside the retained window.
+      if (updated.count > 0) written += 1;
+      recordMembers(conversationAttribution);
+      continue;
+    }
+
     const authorId = normalize(
       mapped.fields["authorId"] ?? null,
-      maxLengthOf("slackMessage", "authorId")
+      maxLengthOf("conversationMessage", "authorId")
     );
     if (authorId === null) {
       issues.push({
         sourceRecordId: externalSourceId,
-        targetObject: "slackMessage",
-        reason: "Author Slack user id is required",
+        targetObject: "conversationMessage",
+        reason: "Author user id is required",
         fieldName: "authorId",
         severity: "rejected",
       });
       continue;
     }
 
-    const threadRootTs = normalize(
-      mapped.fields["threadRootTs"] ?? null,
-      maxLengthOf("slackMessage", "threadRootTs")
+    const threadRootId = normalize(
+      mapped.fields["threadRootId"] ?? null,
+      maxLengthOf("conversationMessage", "threadRootId")
     );
-    if (threadRootTs === null) {
+    if (threadRootId === null) {
       issues.push({
         sourceRecordId: externalSourceId,
-        targetObject: "slackMessage",
-        reason: "Thread root timestamp is required",
-        fieldName: "threadRootTs",
+        targetObject: "conversationMessage",
+        reason: "Thread root id is required",
+        fieldName: "threadRootId",
         severity: "rejected",
       });
       continue;
@@ -3248,7 +3292,7 @@ export async function writeSlackMessagePage(
     if (sentAt === null) {
       issues.push({
         sourceRecordId: externalSourceId,
-        targetObject: "slackMessage",
+        targetObject: "conversationMessage",
         reason: "Sent at is required",
         fieldName: "sentAt",
         severity: "rejected",
@@ -3260,7 +3304,7 @@ export async function writeSlackMessagePage(
     if (rawDirection === null || !isMessageDirection(rawDirection.toLowerCase())) {
       issues.push({
         sourceRecordId: externalSourceId,
-        targetObject: "slackMessage",
+        targetObject: "conversationMessage",
         reason: "Direction must be 'sent' or 'received'",
         fieldName: "direction",
         severity: "rejected",
@@ -3270,13 +3314,13 @@ export async function writeSlackMessagePage(
 
     const rawAuthorEmail = normalize(
       mapped.fields["authorEmail"] ?? null,
-      maxLengthOf("slackMessage", "authorEmail")
+      maxLengthOf("conversationMessage", "authorEmail")
     );
     let authorEmail = rawAuthorEmail;
     if (authorEmail !== null && !EMAIL_PATTERN.test(authorEmail)) {
       issues.push({
         sourceRecordId: externalSourceId,
-        targetObject: "slackMessage",
+        targetObject: "conversationMessage",
         reason: `'${authorEmail}' is not a valid email address; left unset`,
         fieldName: "authorEmail",
         severity: "warning",
@@ -3285,23 +3329,24 @@ export async function writeSlackMessagePage(
     }
 
     const data = {
-      mappingId: slackAttribution.mappingId,
+      mappingId: conversationAttribution.mappingId,
       authorId,
       authorName: normalize(
         mapped.fields["authorName"] ?? null,
-        maxLengthOf("slackMessage", "authorName")
+        maxLengthOf("conversationMessage", "authorName")
       ),
       authorEmail,
-      authorIsExternal: slackAttribution.authorExternal,
-      threadRootTs,
+      authorIsExternal: conversationAttribution.authorExternal,
+      threadRootId,
       bodyText: rawText(mapped.fields["bodyText"] ?? null),
       snippet: normalize(mapped.fields["snippet"] ?? null),
       sentAt,
       direction: rawDirection.toLowerCase(),
-      authorContactId: slackAttribution.authorContact?.contactId ?? null,
+      deletedAt: null,
+      authorContactId: conversationAttribution.authorContact?.contactId ?? null,
     };
 
-    await prisma.slackMessage.upsert({
+    await prisma.conversationMessage.upsert({
       where: {
         integrationId_externalSourceId: { integrationId, externalSourceId },
       },
@@ -3309,38 +3354,30 @@ export async function writeSlackMessagePage(
       update: data,
     });
 
-    // Only a supplied snapshot is stored. `undefined` is a failed lookup and
-    // must leave the existing rows alone, so this is not a map write of
-    // `undefined` that the loop below would have to filter back out.
-    if (slackAttribution.conversationMembers !== undefined) {
-      membersByMapping.set(
-        slackAttribution.mappingId,
-        slackAttribution.conversationMembers
-      );
-    }
+    recordMembers(conversationAttribution);
     written += 1;
   }
 
   for (const [mappingId, snapshot] of membersByMapping) {
-    await replaceSlackConversationMembers(integrationId, mappingId, snapshot);
+    await replaceConversationMembers(integrationId, mappingId, snapshot);
   }
 
   return { written, issues };
 }
 
-async function replaceSlackConversationMembers(
+async function replaceConversationMembers(
   integrationId: string,
   mappingId: string,
-  snapshot: NonNullable<SlackAttribution["conversationMembers"]>
+  snapshot: NonNullable<ConversationAttribution["conversationMembers"]>
 ): Promise<void> {
-  const ids = snapshot.map((member) => member.slackUserId);
+  const ids = snapshot.map((member) => member.providerUserId);
 
   await prisma.$transaction(async (tx) => {
-    await tx.slackConversationMember.deleteMany({
+    await tx.conversationMember.deleteMany({
       where: {
         integrationId,
         mappingId,
-        ...(ids.length === 0 ? {} : { slackUserId: { notIn: ids } }),
+        ...(ids.length === 0 ? {} : { providerUserId: { notIn: ids } }),
       },
     });
 
@@ -3350,17 +3387,17 @@ async function replaceSlackConversationMembers(
         email: member.email ?? null,
         isExternal: member.isExternal,
       };
-      await tx.slackConversationMember.upsert({
+      await tx.conversationMember.upsert({
         where: {
-          mappingId_slackUserId: {
+          mappingId_providerUserId: {
             mappingId,
-            slackUserId: member.slackUserId,
+            providerUserId: member.providerUserId,
           },
         },
         create: {
           integrationId,
           mappingId,
-          slackUserId: member.slackUserId,
+          providerUserId: member.providerUserId,
           ...data,
         },
         update: data,
@@ -3379,8 +3416,8 @@ export async function writeCommunicationPage(
   switch (object) {
     case "emailMessage":
       return writeEmailMessagePage(integrationId, records);
-    case "slackMessage":
-      return writeSlackMessagePage(integrationId, records);
+    case "conversationMessage":
+      return writeConversationMessagePage(integrationId, records);
     default:
       throw new Error(
         `Communication handler yielded unsupported object '${object}'`

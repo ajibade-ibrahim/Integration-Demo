@@ -31,9 +31,9 @@ import {
   loadSyncedData,
 } from "@/core/repositories/synced-data-repository";
 import {
-  countSlackConversationsForUser,
-  loadSlackConversationsForUser,
-} from "@/core/repositories/slack-conversation-repository";
+  countConversationsForUser,
+  loadConversationsForUser,
+} from "@/core/repositories/conversation-repository";
 import { prisma } from "@/lib/prisma";
 
 interface Seed {
@@ -641,7 +641,7 @@ describe("scoped Slack conversation reads", () => {
       select: { id: true },
     });
 
-    await prisma.slackConversationMapping.createMany({
+    await prisma.conversationMapping.createMany({
       data: [
         ...Array.from({ length: SLACK_COUNT }, (_, index) => ({
           integrationId: seed.integrationId,
@@ -662,16 +662,16 @@ describe("scoped Slack conversation reads", () => {
   });
 
   it("narrows the rows and the counts to the connection", async () => {
-    const rows = await loadSlackConversationsForUser(seed.userId, undefined, {
+    const rows = await loadConversationsForUser(seed.userId, {
       integrationId: seed.integrationId,
     });
-    const total = await countSlackConversationsForUser(seed.userId, {
+    const total = await countConversationsForUser(seed.userId, {
       integrationId: seed.integrationId,
     });
     // The tab label counts every kind; the pager must use the filtered count.
-    const kindTotal = await countSlackConversationsForUser(seed.userId, {
+    const kindTotal = await countConversationsForUser(seed.userId, {
       integrationId: seed.integrationId,
-      kind: "group_dm",
+      kind: "group_chat",
     });
 
     expect(rows).toHaveLength(PAGE_SIZE);
@@ -681,11 +681,11 @@ describe("scoped Slack conversation reads", () => {
   });
 
   it("pages the sorted list without repeating a row", async () => {
-    const first = await loadSlackConversationsForUser(seed.userId, undefined, {
+    const first = await loadConversationsForUser(seed.userId, {
       integrationId: seed.integrationId,
       page: 1,
     });
-    const second = await loadSlackConversationsForUser(seed.userId, undefined, {
+    const second = await loadConversationsForUser(seed.userId, {
       integrationId: seed.integrationId,
       page: 2,
     });

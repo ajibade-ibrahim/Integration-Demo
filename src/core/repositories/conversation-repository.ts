@@ -1,9 +1,9 @@
 /**
- * Slack conversation reads and retention.
+ * Conversation reads and retention.
  *
- * Slack is conversation-centric: a mapping, not a message, is the unit the
- * customer UI lists. A mapped conversation with no stored messages is still a
- * real row, so the list is built from `SlackConversationMapping` and only then
+ * Conversation sync is mapping-centric: a mapping, not a message, is the unit
+ * the customer UI lists. A mapped conversation with no stored messages is still
+ * a real row, so the list is built from `ConversationMapping` and only then
  * decorated with counts and the latest message. Reading it the other way round
  * — from messages with an included mapping — would silently drop every empty
  * conversation and turn the tab count into a message count.
@@ -11,25 +11,25 @@
  * Every read is scoped by `integration.userId`, including the detail lookup, so
  * a mapping id from another tenant answers as "not found".
  *
- * The detail is bounded to the latest `SLACK_CONVERSATION_MESSAGE_LIMIT`
- * messages. Grouping happens here rather than in the page because a thread's
- * root and its retained replies are one decision: a root outside the window
- * must render the replies under an explicit notice, not disappear.
+ * The detail is bounded to the latest `CONVERSATION_MESSAGE_LIMIT` messages.
+ * Grouping happens here rather than in the page because a thread's root and its
+ * retained replies are one decision: a root outside the window must render the
+ * replies under an explicit notice, not disappear.
  */
 
 import { prisma } from "@/lib/prisma";
-import type { SlackConversationKind } from "../communication/types";
-import { slackConversationMessageLimit } from "../providers/slack/config";
+import type { ConversationKind } from "../communication/types";
+import { conversationMessageLimit } from "../communication/config";
 import { ownedScope, pageWindow, type DataPageQuery } from "./data-page";
 
-export interface SlackConversationMemberView {
-  slackUserId: string;
+export interface ConversationMemberView {
+  providerUserId: string;
   name: string | null;
   email: string | null;
   isExternal: boolean;
 }
 
-export interface SlackConversationLatestMessage {
+export interface ConversationLatestMessage {
   authorId: string;
   authorName: string | null;
   sentAt: Date;
@@ -37,59 +37,69 @@ export interface SlackConversationLatestMessage {
 }
 
 /** One row per mapped conversation, including ones with no messages. */
-export interface SlackConversationListRow {
+export interface ConversationListRow {
   mappingId: string;
   conversationId: string;
-  conversationKind: SlackConversationKind;
+  conversationKind: ConversationKind;
   label: string;
   customerId: string;
   customerName: string;
   integrationLabel: string;
+  /** Registered provider name, so the UI can filter Slack vs Teams. */
+  providerName: string;
   memberCount: number;
   messageCount: number;
-  latestMessage: SlackConversationLatestMessage | null;
+  latestMessage: ConversationLatestMessage | null;
 }
 
-export interface SlackConversationThreadMessage {
+export interface ConversationThreadMessage {
   id: string;
   externalSourceId: string;
   authorId: string;
   authorName: string | null;
   authorEmail: string | null;
   authorIsExternal: boolean;
-  threadRootTs: string;
+  threadRootId: string;
   /** True when this message is the thread root rather than a reply. */
   isThreadRoot: boolean;
   sentAt: Date;
   direction: string;
   bodyText: string | null;
   snippet: string | null;
+  /** Set when the provider deleted the message; the body is suppressed. */
+  deletedAt: Date | null;
   authorContactName: string | null;
 }
 
-export interface SlackConversationThread {
-  threadRootTs: string;
+export interface ConversationThread {
+  threadRootId: string;
   /**
    * False when the root is older than the loaded window. The replies are still
-   * shown, under a notice naming the root timestamp rather than pretending the
-   * thread starts with them.
+   * shown, under a notice naming the root id rather than pretending the thread
+   * starts with them.
    */
   rootRetained: boolean;
-  messages: SlackConversationThreadMessage[];
+  messages: ConversationThreadMessage[];
 }
 
-export interface SlackConversationDetail {
+export interface ConversationDetail {
   mappingId: string;
   conversationId: string;
-  conversationKind: SlackConversationKind;
+  conversationKind: ConversationKind;
   label: string;
   integrationLabel: string;
   providerName: string;
   customer: { id: string; name: string };
-  members: SlackConversationMemberView[];
+  members: ConversationMemberView[];
   totalMessageCount: number;
   loadedMessageCount: number;
-  threads: SlackConversationThread[];
+  threads: ConversationThread[];
+}
+
+export interface ConversationListQuery extends DataPageQuery {
+  kind?: ConversationKind;
+  /** Filter to one registered provider, e.g. "slack" or "teams". */
+  providerName?: string;
 }
 
 /**
@@ -99,16 +109,25 @@ export interface SlackConversationDetail {
  * one lookup, rather than `include: { messages: { take: 1 } }`. The include
  * would filter the *messages* relation, not the mappings, which turns the read
  * into an inner join and drops zero-message conversations.
+ *
+ * Soft-deleted rows are excluded from the latest-message preview but kept in
+ * `messageCount`: the detail renders a tombstone placeholder for them, and a
+ * deleted newest message must not blank the preview when an older live message
+ * exists.
  */
-export async function loadSlackConversationsForUser(
+export async function loadConversationsForUser(
   userId: string,
-  kind?: SlackConversationKind,
-  query: DataPageQuery = {}
-): Promise<SlackConversationListRow[]> {
-  const mappings = await prisma.slackConversationMapping.findMany({
+  query: ConversationListQuery = {}
+): Promise<ConversationListRow[]> {
+  const mappings = await prisma.conversationMapping.findMany({
     where: {
       ...ownedScope(userId, query.integrationId),
-      ...(kind === undefined ? {} : { conversationKind: kind }),
+      ...(query.kind === undefined
+        ? {}
+        : { conversationKind: query.kind }),
+      ...(query.providerName === undefined
+        ? {}
+        : { integration: { userId, providerName: query.providerName } }),
     },
     select: {
       id: true,
@@ -116,7 +135,9 @@ export async function loadSlackConversationsForUser(
       conversationKind: true,
       label: true,
       customer: { select: { id: true, name: true } },
-      integration: { select: { instanceLabel: true } },
+      integration: {
+        select: { instanceLabel: true, providerName: true },
+      },
       _count: { select: { members: true, messages: true } },
     },
   });
@@ -124,13 +145,17 @@ export async function loadSlackConversationsForUser(
   if (mappings.length === 0) return [];
 
   const mappingIds = mappings.map((mapping) => mapping.id);
-  const maxima = await prisma.slackMessage.groupBy({
+  const maxima = await prisma.conversationMessage.groupBy({
     by: ["mappingId"],
-    where: { integration: { userId }, mappingId: { in: mappingIds } },
+    where: {
+      integration: { userId },
+      mappingId: { in: mappingIds },
+      deletedAt: null,
+    },
     _max: { sentAt: true },
   });
 
-  const latestByMapping = new Map<string, SlackConversationLatestMessage>();
+  const latestByMapping = new Map<string, ConversationLatestMessage>();
   const withMessages = maxima.flatMap((entry) =>
     entry._max.sentAt === null
       ? []
@@ -138,9 +163,10 @@ export async function loadSlackConversationsForUser(
   );
 
   if (withMessages.length > 0) {
-    const latestRows = await prisma.slackMessage.findMany({
+    const latestRows = await prisma.conversationMessage.findMany({
       where: {
         integration: { userId },
+        deletedAt: null,
         OR: withMessages.map((entry) => ({
           mappingId: entry.mappingId,
           sentAt: entry.sentAt,
@@ -169,14 +195,15 @@ export async function loadSlackConversationsForUser(
     }
   }
 
-  const rows: SlackConversationListRow[] = mappings.map((mapping) => ({
+  const rows: ConversationListRow[] = mappings.map((mapping) => ({
     mappingId: mapping.id,
     conversationId: mapping.conversationId,
-    conversationKind: mapping.conversationKind as SlackConversationKind,
+    conversationKind: mapping.conversationKind as ConversationKind,
     label: mapping.label,
     customerId: mapping.customer.id,
     customerName: mapping.customer.name,
     integrationLabel: mapping.integration.instanceLabel,
+    providerName: mapping.integration.providerName,
     memberCount: mapping._count.members,
     messageCount: mapping._count.messages,
     latestMessage: latestByMapping.get(mapping.id) ?? null,
@@ -206,15 +233,24 @@ export async function loadSlackConversationsForUser(
   return ordered.slice(skip, skip + take);
 }
 
-/** The Slack tab count is conversations, not messages. */
-export async function countSlackConversationsForUser(
+/** The conversation tab count is conversations, not messages. */
+export async function countConversationsForUser(
   userId: string,
-  query: { integrationId?: string; kind?: SlackConversationKind } = {}
+  query: {
+    integrationId?: string;
+    kind?: ConversationKind;
+    providerName?: string;
+  } = {}
 ): Promise<number> {
-  return prisma.slackConversationMapping.count({
+  return prisma.conversationMapping.count({
     where: {
       ...ownedScope(userId, query.integrationId),
-      ...(query.kind === undefined ? {} : { conversationKind: query.kind }),
+      ...(query.kind === undefined
+        ? {}
+        : { conversationKind: query.kind }),
+      ...(query.providerName === undefined
+        ? {}
+        : { integration: { userId, providerName: query.providerName } }),
     },
   });
 }
@@ -226,18 +262,27 @@ type ThreadMessageRow = {
   authorName: string | null;
   authorEmail: string | null;
   authorIsExternal: boolean;
-  threadRootTs: string;
+  threadRootId: string;
   sentAt: Date;
   direction: string;
   bodyText: string | null;
   snippet: string | null;
+  deletedAt: Date | null;
   authorContact: { name: string } | null;
 };
 
-function toThreadMessage(
-  row: ThreadMessageRow,
-  conversationId: string
-): SlackConversationThreadMessage {
+/**
+ * Whether this row is a thread root.
+ *
+ * The stored external id ends with the provider's own message id on every
+ * provider: Slack's `<conversationId>:<ts>` and Teams' `<…>:<messageId>` for a
+ * root, while a reply's id ends with the reply id.
+ */
+function isThreadRootOf(row: ThreadMessageRow): boolean {
+  return row.externalSourceId.endsWith(`:${row.threadRootId}`);
+}
+
+function toThreadMessage(row: ThreadMessageRow): ConversationThreadMessage {
   return {
     id: row.id,
     externalSourceId: row.externalSourceId,
@@ -245,13 +290,13 @@ function toThreadMessage(
     authorName: row.authorName,
     authorEmail: row.authorEmail,
     authorIsExternal: row.authorIsExternal,
-    threadRootTs: row.threadRootTs,
-    isThreadRoot:
-      row.externalSourceId === `${conversationId}:${row.threadRootTs}`,
+    threadRootId: row.threadRootId,
+    isThreadRoot: isThreadRootOf(row),
     sentAt: row.sentAt,
     direction: row.direction,
     bodyText: row.bodyText,
     snippet: row.snippet,
+    deletedAt: row.deletedAt,
     authorContactName: row.authorContact?.name ?? null,
   };
 }
@@ -260,20 +305,20 @@ function toThreadMessage(
  * Group the loaded messages into thread blocks.
  *
  * Blocks are ordered by the root's time when the root is retained, otherwise by
- * the earliest retained reply; equal times fall back to the root timestamp so
- * the order is stable between requests. Messages inside a block are ascending.
+ * the earliest retained reply; equal times fall back to the root id so the order
+ * is stable between requests. Messages inside a block are ascending.
  */
 function groupThreads(
-  messages: readonly SlackConversationThreadMessage[]
-): SlackConversationThread[] {
-  const byRoot = new Map<string, SlackConversationThreadMessage[]>();
+  messages: readonly ConversationThreadMessage[]
+): ConversationThread[] {
+  const byRoot = new Map<string, ConversationThreadMessage[]>();
   for (const message of messages) {
-    const group = byRoot.get(message.threadRootTs) ?? [];
+    const group = byRoot.get(message.threadRootId) ?? [];
     group.push(message);
-    byRoot.set(message.threadRootTs, group);
+    byRoot.set(message.threadRootId, group);
   }
 
-  const threads = [...byRoot.entries()].map(([threadRootTs, group]) => {
+  const threads = [...byRoot.entries()].map(([threadRootId, group]) => {
     const chronological = [...group].sort((a, b) => {
       const byTime = a.sentAt.getTime() - b.sentAt.getTime();
       return byTime !== 0 ? byTime : a.id.localeCompare(b.id);
@@ -288,7 +333,7 @@ function groupThreads(
         : [root, ...chronological.filter((message) => message !== root)];
 
     return {
-      threadRootTs,
+      threadRootId,
       rootRetained: root !== undefined,
       messages,
       sortTime: (root ?? chronological[0])?.sentAt.getTime() ?? 0,
@@ -298,7 +343,7 @@ function groupThreads(
   return threads
     .sort((a, b) => {
       if (a.sortTime !== b.sortTime) return a.sortTime - b.sortTime;
-      return a.threadRootTs.localeCompare(b.threadRootTs);
+      return a.threadRootId.localeCompare(b.threadRootId);
     })
     .map(({ sortTime: _sortTime, ...thread }) => thread);
 }
@@ -310,11 +355,11 @@ function groupThreads(
  * threads instead of the newest, and grouping a partial window is only honest
  * if the caller can say which roots were not reached.
  */
-export async function findSlackConversationForUser(
+export async function findConversationForUser(
   mappingId: string,
   userId: string
-): Promise<SlackConversationDetail | undefined> {
-  const mapping = await prisma.slackConversationMapping.findFirst({
+): Promise<ConversationDetail | undefined> {
+  const mapping = await prisma.conversationMapping.findFirst({
     where: { id: mappingId, integration: { userId } },
     select: {
       id: true,
@@ -327,10 +372,10 @@ export async function findSlackConversationForUser(
         orderBy: [
           { isExternal: "desc" },
           { name: "asc" },
-          { slackUserId: "asc" },
+          { providerUserId: "asc" },
         ],
         select: {
-          slackUserId: true,
+          providerUserId: true,
           name: true,
           email: true,
           isExternal: true,
@@ -341,10 +386,10 @@ export async function findSlackConversationForUser(
   });
   if (mapping === null) return undefined;
 
-  const rows = await prisma.slackMessage.findMany({
+  const rows = await prisma.conversationMessage.findMany({
     where: { mappingId: mapping.id, integration: { userId } },
     orderBy: [{ sentAt: "desc" }, { id: "desc" }],
-    take: slackConversationMessageLimit(),
+    take: conversationMessageLimit(),
     select: {
       id: true,
       externalSourceId: true,
@@ -352,23 +397,22 @@ export async function findSlackConversationForUser(
       authorName: true,
       authorEmail: true,
       authorIsExternal: true,
-      threadRootTs: true,
+      threadRootId: true,
       sentAt: true,
       direction: true,
       bodyText: true,
       snippet: true,
+      deletedAt: true,
       authorContact: { select: { name: true } },
     },
   });
 
-  const messages = rows.map((row) =>
-    toThreadMessage(row, mapping.conversationId)
-  );
+  const messages = rows.map(toThreadMessage);
 
   return {
     mappingId: mapping.id,
     conversationId: mapping.conversationId,
-    conversationKind: mapping.conversationKind as SlackConversationKind,
+    conversationKind: mapping.conversationKind as ConversationKind,
     label: mapping.label,
     integrationLabel: mapping.integration.instanceLabel,
     providerName: mapping.integration.providerName,
@@ -381,26 +425,28 @@ export async function findSlackConversationForUser(
 }
 
 /**
- * Delete one integration's Slack messages older than the retained window.
+ * Delete one integration's conversation messages older than the retained
+ * window.
  *
  * Member snapshots are configuration-like and are not pruned: they describe the
- * conversation, not a point in its history.
+ * conversation, not a point in its history. Soft-deleted rows are pruned by the
+ * same cutoff; they are audit-visible only until retention removes them.
  */
-export async function pruneSlackMessagesForIntegration(
+export async function pruneConversationMessagesForIntegration(
   integrationId: string,
   cutoff: Date
 ): Promise<number> {
-  const result = await prisma.slackMessage.deleteMany({
+  const result = await prisma.conversationMessage.deleteMany({
     where: { integrationId, sentAt: { lt: cutoff } },
   });
   return result.count;
 }
 
-/** Delete expired Slack messages for every integration, including inactive ones. */
-export async function pruneExpiredSlackMessages(
+/** Delete expired conversation messages for every integration, including inactive ones. */
+export async function pruneExpiredConversationMessages(
   cutoff: Date
 ): Promise<number> {
-  const result = await prisma.slackMessage.deleteMany({
+  const result = await prisma.conversationMessage.deleteMany({
     where: { sentAt: { lt: cutoff } },
   });
   return result.count;

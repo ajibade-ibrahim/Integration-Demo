@@ -20,15 +20,16 @@ import {
   type EmailMessageListRow,
 } from "@/core/repositories/email-message-repository";
 import {
-  countSlackConversationsForUser,
-  loadSlackConversationsForUser,
-  type SlackConversationListRow,
-} from "@/core/repositories/slack-conversation-repository";
+  countConversationsForUser,
+  loadConversationsForUser,
+  type ConversationListRow,
+} from "@/core/repositories/conversation-repository";
 import {
-  isSlackConversationKind,
-  SLACK_CONVERSATION_KIND_FILTERS,
-  SLACK_CONVERSATION_KIND_LABELS,
-} from "./slack-kind";
+  CONVERSATION_PROVIDER_FILTERS,
+  conversationKindFilters,
+  conversationKindLabel,
+  isConversationKind,
+} from "./conversation-kind";
 import { Pager } from "../pager";
 import { ScopeBanner, UnresolvedScopeNotice } from "../scope-banner";
 import { AccountsPanel } from "./accounts-panel";
@@ -41,22 +42,29 @@ export default async function SyncedDataPage({
   searchParams: Promise<{
     tab?: string;
     kind?: string;
+    provider?: string;
     integration?: string;
     page?: string;
   }>;
 }) {
   bootstrap();
 
-  const { tab, kind, integration, page: rawPage } = await searchParams;
+  const { tab, kind, provider, integration, page: rawPage } = await searchParams;
   const showContacts = tab === "contacts";
   const showAccounts = tab === "accounts";
   const showEmail = tab === "email";
-  const showSlack = tab === "slack";
+  // `tab=slack` is kept as an alias so existing bookmarks keep working.
+  const showConversations = tab === "conversations" || tab === "slack";
 
-  // An unrecognised kind is "All", not an error: this is a read-only filter and
+  // Unrecognised filters are "All", not an error: this is a read-only view and
   // a stale bookmark should still render the tab.
-  const slackKind =
-    showSlack && isSlackConversationKind(kind) ? kind : undefined;
+  const conversationKind =
+    showConversations && isConversationKind(kind) ? kind : undefined;
+  const conversationProvider = showConversations
+    ? provider === "slack" || provider === "teams"
+      ? provider
+      : undefined
+    : undefined;
 
   const userId = await currentUserId();
   const { scope, unresolved } = await resolveIntegrationScope(
@@ -72,27 +80,43 @@ export default async function SyncedDataPage({
   const [
     { customers, contacts, totals },
     emailTotal,
-    slackTotal,
-    slackPageTotal,
+    conversationsTotal,
+    conversationsPageTotal,
     emailMessages,
-    slackConversations,
+    conversations,
   ] = await Promise.all([
     loadSyncedData(userId, { integrationId, page }),
     countEmailMessagesForUser(userId, integrationId),
-    countSlackConversationsForUser(userId, { integrationId }),
-    showSlack
-      ? countSlackConversationsForUser(userId, {
+    countConversationsForUser(userId, {
+      integrationId,
+      ...(conversationProvider === undefined
+        ? {}
+        : { providerName: conversationProvider }),
+    }),
+    showConversations
+      ? countConversationsForUser(userId, {
           integrationId,
-          kind: slackKind,
+          ...(conversationProvider === undefined
+            ? {}
+            : { providerName: conversationProvider }),
+          ...(conversationKind === undefined
+            ? {}
+            : { kind: conversationKind }),
         })
       : Promise.resolve(0),
     showEmail
       ? loadEmailMessagesForUser(userId, { integrationId, page })
       : Promise.resolve([]),
-    showSlack
-      ? loadSlackConversationsForUser(userId, slackKind, {
+    showConversations
+      ? loadConversationsForUser(userId, {
           integrationId,
           page,
+          ...(conversationProvider === undefined
+            ? {}
+            : { providerName: conversationProvider }),
+          ...(conversationKind === undefined
+            ? {}
+            : { kind: conversationKind }),
         })
       : Promise.resolve([]),
   ]);
@@ -118,8 +142,8 @@ export default async function SyncedDataPage({
   // number that cannot exist.
   const activeTotal = showEmail
     ? emailTotal
-    : showSlack
-      ? slackPageTotal
+    : showConversations
+      ? conversationsPageTotal
       : showAccounts
         ? totals.accounts
         : showContacts
@@ -127,8 +151,8 @@ export default async function SyncedDataPage({
           : totals.customers;
   const activeTab = showEmail
     ? "email"
-    : showSlack
-      ? "slack"
+    : showConversations
+      ? "conversations"
       : showAccounts
         ? "accounts"
         : showContacts
@@ -141,7 +165,8 @@ export default async function SyncedDataPage({
         tab: activeTab,
         integration,
         page: pageCount(activeTotal),
-        kind: showSlack ? slackKind : undefined,
+        kind: showConversations ? conversationKind : undefined,
+        provider: showConversations ? conversationProvider : undefined,
       })
     );
   }
@@ -150,7 +175,7 @@ export default async function SyncedDataPage({
     totals.customers === 0 &&
     totals.contacts === 0 &&
     emailTotal === 0 &&
-    slackTotal === 0;
+    conversationsTotal === 0;
 
   return (
     <div className="space-y-6">
@@ -213,7 +238,7 @@ export default async function SyncedDataPage({
             */}
             <Tab
               href={buildDataHref("/customers", { integration })}
-              active={!showContacts && !showAccounts && !showEmail && !showSlack}
+              active={!showContacts && !showAccounts && !showEmail && !showConversations}
             >
               Customers ({totals.customers})
             </Tab>
@@ -251,12 +276,12 @@ export default async function SyncedDataPage({
             </Tab>
             <Tab
               href={buildDataHref("/customers", {
-                tab: "slack",
+                tab: "conversations",
                 integration,
               })}
-              active={showSlack}
+              active={showConversations}
             >
-              Slack conversations ({slackTotal})
+              Conversations ({conversationsTotal})
             </Tab>
           </div>
 
@@ -277,10 +302,11 @@ export default async function SyncedDataPage({
 
           {showEmail ? (
             <EmailMessageTable rows={emailMessages} />
-          ) : showSlack ? (
-            <SlackConversationTable
-              rows={slackConversations}
-              kind={slackKind}
+          ) : showConversations ? (
+            <ConversationTable
+              rows={conversations}
+              kind={conversationKind}
+              providerName={conversationProvider}
               integration={integration}
             />
           ) : showAccounts ? (
@@ -313,7 +339,8 @@ export default async function SyncedDataPage({
             params={{
               tab: activeTab,
               integration,
-              kind: showSlack ? slackKind : undefined,
+              kind: showConversations ? conversationKind : undefined,
+              provider: showConversations ? conversationProvider : undefined,
             }}
           />
         </>
@@ -509,24 +536,60 @@ function EmailMessageTable({ rows }: { rows: EmailMessageListRow[] }) {
   );
 }
 
-function SlackConversationTable({
+function providerLabel(providerName: string): string {
+  if (providerName === "slack") return "Slack";
+  if (providerName === "teams") return "Microsoft Teams";
+  return providerName;
+}
+
+function ConversationTable({
   rows,
   kind,
+  providerName,
   integration,
 }: {
-  rows: SlackConversationListRow[];
-  kind?: SlackConversationListRow["conversationKind"];
-  /** Kept in the kind links so the connection filter survives a chip click. */
+  rows: ConversationListRow[];
+  kind?: ConversationListRow["conversationKind"];
+  providerName?: string;
+  /** Kept in the filter links so the connection filter survives a chip click. */
   integration?: string;
 }) {
+  const kindFilters = conversationKindFilters(providerName);
+
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        {SLACK_CONVERSATION_KIND_FILTERS.map((filter) => {
+        {CONVERSATION_PROVIDER_FILTERS.map((filter) => {
+          const active = filter.providerName === providerName;
+          const href = buildDataHref("/customers", {
+            tab: "conversations",
+            integration,
+            provider: filter.providerName,
+            kind,
+          });
+          return (
+            <Link
+              key={filter.key}
+              href={href}
+              className={`rounded-full border px-3 py-1 text-xs ${
+                active
+                  ? "border-slate-900 bg-slate-900 font-medium text-white"
+                  : "border-slate-200 bg-white text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              {filter.label}
+            </Link>
+          );
+        })}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {kindFilters.map((filter) => {
           const active = filter.kind === kind;
           const href = buildDataHref("/customers", {
-            tab: "slack",
+            tab: "conversations",
             integration,
+            provider: providerName,
             kind: filter.kind,
           });
           return (
@@ -563,7 +626,7 @@ function SlackConversationTable({
               <tr key={row.mappingId}>
                 <Td className="font-medium text-slate-900">
                   <Link
-                    href={`/customers/slack/${row.mappingId}`}
+                    href={`/customers/conversations/${row.mappingId}`}
                     className="hover:underline"
                   >
                     {row.label}
@@ -572,7 +635,10 @@ function SlackConversationTable({
                     {row.conversationId}
                   </p>
                 </Td>
-                <Td>{SLACK_CONVERSATION_KIND_LABELS[row.conversationKind].singular}</Td>
+                <Td>
+                  {conversationKindLabel(row.providerName, row.conversationKind)
+                    .singular}
+                </Td>
                 <Td>{row.customerName}</Td>
                 <Td>{row.memberCount}</Td>
                 <Td>{row.messageCount}</Td>
@@ -593,7 +659,12 @@ function SlackConversationTable({
                     </>
                   )}
                 </Td>
-                <Td className="text-xs text-slate-400">{row.integrationLabel}</Td>
+                <Td className="text-xs text-slate-400">
+                  <span className="mr-1 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700">
+                    {providerLabel(row.providerName)}
+                  </span>
+                  {row.integrationLabel}
+                </Td>
               </tr>
             ))}
           </tbody>

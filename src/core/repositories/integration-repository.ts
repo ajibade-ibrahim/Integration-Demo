@@ -125,13 +125,13 @@ const CASCADED_COUNT_SELECT = {
   invoiceLines: true,
   payments: true,
   emailMessages: true,
-  slackMessages: true,
-  slackConversationMembers: true,
+  conversationMessages: true,
+  conversationMembers: true,
   // Configuration rather than synced business data: deleting an integration
-  // removes the Slack mappings, but they do not count toward `recordCount`.
-  // They are listed here so the delete preview and audit do not under-report
-  // what the cascade removes.
-  slackConversationMappings: true,
+  // removes the conversation mappings, but they do not count toward
+  // `recordCount`. They are listed here so the delete preview and audit do not
+  // under-report what the cascade removes.
+  conversationMappings: true,
   syncRuns: true,
 } as const;
 
@@ -157,8 +157,8 @@ const SYNCED_RECORD_RELATIONS = [
   "invoiceLines",
   "payments",
   "emailMessages",
-  "slackMessages",
-  "slackConversationMembers",
+  "conversationMessages",
+  "conversationMembers",
 ] as const satisfies ReadonlyArray<keyof CascadedCounts>;
 
 function countSyncedRecords(counts: CascadedCounts): number {

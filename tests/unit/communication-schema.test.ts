@@ -26,7 +26,7 @@ describe("the communication schema split", () => {
   it("owns email and Slack messages as separate objects", () => {
     expect(objectsForFunction(COMMUNICATION_FUNCTION)).toEqual([
       "emailMessage",
-      "slackMessage",
+      "conversationMessage",
     ]);
   });
 
@@ -37,23 +37,23 @@ describe("the communication schema split", () => {
   });
 
   it("requires the fields each writer rejects a record for", () => {
-    const required = (object: "emailMessage" | "slackMessage") =>
+    const required = (object: "emailMessage" | "conversationMessage") =>
       OBJECT_SCHEMAS[object].fields
         .filter((field) => field.required === true)
         .map((field) => field.name)
         .sort();
 
     expect(required("emailMessage")).toEqual(["direction", "sentAt"]);
-    expect(required("slackMessage")).toEqual([
+    expect(required("conversationMessage")).toEqual([
       "authorId",
       "direction",
       "sentAt",
-      "threadRootTs",
+      "threadRootId",
     ]);
   });
 
   it("does not offer email address or subject fields on a Slack message", () => {
-    const slack = OBJECT_SCHEMAS.slackMessage.fields.map((field) => field.name);
+    const slack = OBJECT_SCHEMAS.conversationMessage.fields.map((field) => field.name);
     expect(slack).not.toContain("fromEmail");
     expect(slack).not.toContain("toEmails");
     expect(slack).not.toContain("ccEmails");
@@ -66,14 +66,14 @@ describe("the communication schema split", () => {
       "emailMessage",
     ]);
     expect(getSyncHandler(COMMUNICATION_FUNCTION, "slack")?.objects).toEqual([
-      "slackMessage",
+      "conversationMessage",
     ]);
     expect(getSyncHandler(COMMUNICATION_FUNCTION, "outlook")?.objects).toEqual([
       "emailMessage",
     ]);
     expect(
       schemasForFunction(COMMUNICATION_FUNCTION).map((schema) => schema.object)
-    ).toEqual(["emailMessage", "slackMessage"]);
+    ).toEqual(["emailMessage", "conversationMessage"]);
   });
 
   it("discovers fields only for the object the provider writes", async () => {
@@ -86,10 +86,10 @@ describe("the communication schema split", () => {
     await expect(gmailFieldDiscovery.discover(ctx, "emailMessage")).resolves.toEqual(
       expect.arrayContaining([expect.objectContaining({ path: "fromEmail" })])
     );
-    await expect(slackFieldDiscovery.discover(ctx, "slackMessage")).resolves.toEqual(
-      expect.arrayContaining([expect.objectContaining({ path: "threadRootTs" })])
+    await expect(slackFieldDiscovery.discover(ctx, "conversationMessage")).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ path: "threadRootId" })])
     );
-    await expect(gmailFieldDiscovery.discover(ctx, "slackMessage")).resolves.toEqual(
+    await expect(gmailFieldDiscovery.discover(ctx, "conversationMessage")).resolves.toEqual(
       []
     );
     await expect(slackFieldDiscovery.discover(ctx, "emailMessage")).resolves.toEqual(

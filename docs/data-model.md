@@ -74,17 +74,17 @@ writes one and the step that reads it can land on different servers.
 |---|---|
 | **FieldMapping** | One translation rule: which purpose and record type it belongs to, where the value comes from in the provider, which of our fields it fills, and the optional clean-up. |
 | **DiscoveredField** | A cached list of the fields the provider currently offers, used to fill the dropdown in the editor. Re-read from the provider at most once an hour. |
-| **SlackConversationMapping** | One Slack conversation (a Slack shared channel, Connect DM, or group DM) explicitly attributed to a customer. A conversation with no row here is never read. |
+| **ConversationMapping** | One provider conversation (a shared channel, direct chat, or group chat) explicitly attributed to a customer. A conversation with no row here is never read. |
 
 Each rule is stored per purpose and per record type, so the same provider field
 can feed two different features without the rules colliding.
 
-SlackConversationMapping is configuration rather than a synced record: it states
-which Slack conversation belongs to which customer, and that mapping is the
-source of truth for what the sync reads. The customer named here is the primary
-party for every message in the conversation; the mapping is stored on each
-message, so re-pointing a mapping changes attribution without rewriting message
-rows. Conversations the user has not mapped are never read.
+ConversationMapping is configuration rather than a synced record: it states
+which Slack or Microsoft Teams conversation belongs to which customer, and that
+mapping is the source of truth for what the sync reads. The customer named here
+is the primary party for every message in the conversation; the mapping is
+stored on each message, so re-pointing a mapping changes attribution without
+rewriting message rows. Conversations the user has not mapped are never read.
 
 ## Group 4 — Synced records (19 tables)
 
@@ -145,24 +145,24 @@ authorizations (which move no money) are deliberately not stored, that
 arithmetic would be wrong exactly when it looked plausible. All amounts are in
 the currency's smallest unit (cents, pence, yen) with no conversion anywhere.
 
-### Communication — email and Slack (4 tables)
+### Communication — email and conversations (4 tables)
 
-Communication is split by source. Email is address-matched; Slack is
-conversation-mapped. The two share a function and a retention window but not a
-table, because the facts they store are genuinely different.
+Communication is split by source. Email is address-matched; Slack and Microsoft
+Teams are conversation-mapped. The two share a function and a retention window
+but not a table, because the facts they store are genuinely different.
 
 | Table | What it holds |
 |---|---|
 | **EmailMessage** | One email: From/To/Cc addresses, subject, snippet, plain-text body, escaped HTML source, thread, sent time and direction. Kept per connection, keyed by the provider's message id. |
 | **EmailMessageParticipant** | One matched party on one role of one email: the role (from/to/cc), the candidate's stable identity, optional contact/customer/account links, the match kind (contact email, customer email, or customer domain), matched value, rank, ambiguity flag, and whether it is the primary party. |
-| **SlackMessage** | One message in a mapped Slack conversation: its mapping, author Slack user id, name and visible email, internal/external flag, thread root timestamp, body, snippet, sent time and direction, plus an optional author contact restricted to the mapped customer. |
-| **SlackConversationMember** | A refreshed snapshot of one mapped conversation's human members: Slack user id, name, visible email, and external/internal flag. Replaced when a mapping is saved or a sync succeeds, kept when the member lookup fails, and cascaded away when the mapping is removed. |
+| **ConversationMessage** | One message in a mapped conversation: its mapping, author provider user id, name and visible email, internal/external flag, thread root id, body, snippet, sent time and direction, plus an optional author contact restricted to the mapped customer. A tombstone (`deletedAt`) keeps the row but suppresses its body. |
+| **ConversationMember** | A refreshed snapshot of one mapped conversation's human members: provider user id, name, visible email, and external/internal flag. Replaced when a mapping is saved or a sync succeeds, kept when the member lookup fails, and cascaded away when the mapping is removed. |
 
 **No generic message table.** An email's participants are address matches, and a
-Slack message's customer is the mapping. Collapsing both into one row shape
-would make Gmail's To/Cc columns meaningless on Slack and Slack's conversation
-columns meaningless on email, so the split is deliberate rather than
-duplicated storage.
+conversation message's customer is the mapping. Collapsing both into one row
+shape would make the address columns meaningless on a conversation and the
+conversation columns meaningless on email, so the split is deliberate rather
+than duplicated storage.
 
 ## Group 5 — Company matching (5 tables)
 
@@ -310,7 +310,7 @@ connection is deleted.
 | 6 | OAuthState | Connections | A single-use security code for approval redirects. |
 | 7 | FieldMapping | Translation rules | One "provider field → our field" rule. |
 | 8 | DiscoveredField | Translation rules | Cached list of the provider's fields (1 hour). |
-| 9 | SlackConversationMapping | Translation rules | A Slack conversation explicitly attributed to a customer. |
+| 9 | ConversationMapping | Translation rules | A conversation explicitly attributed to a customer. |
 | 10 | Customer | Synced — Identity | A company as one system sees it. |
 | 11 | Contact | Synced — Identity | A person at a company. |
 | 12 | Product | Synced — Catalog | Something sold. |
@@ -328,8 +328,8 @@ connection is deleted.
 | 24 | Payment | Synced — Billing | One money movement (payment or refund). |
 | 25 | EmailMessage | Synced — Communication | One address-matched email. |
 | 26 | EmailMessageParticipant | Synced — Communication | One matched party on one email role. |
-| 27 | SlackMessage | Synced — Communication | One message in a mapped Slack conversation. |
-| 28 | SlackConversationMember | Synced — Communication | A refreshed snapshot of a mapped conversation's people. |
+| 27 | ConversationMessage | Synced — Communication | One message in a mapped conversation. |
+| 28 | ConversationMember | Synced — Communication | A refreshed snapshot of a mapped conversation's people. |
 | 29 | CustomerAccount | Company matching | One combined company profile. |
 | 30 | CustomerAccountKey | Company matching | The evidence a profile owns (email, domain, reference). |
 | 31 | IdentityAssertion | Company matching | A person's "same / not same company" verdict. |

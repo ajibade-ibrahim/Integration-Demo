@@ -101,10 +101,11 @@ export const TARGET_OBJECTS = [
   "payment",
   // Communication is split by source. Both are written only by the
   // `communication` function and are never field-mapping parents: email
-  // participants are resolved by the address matcher, and Slack attribution
-  // comes from the conversation mapping rather than a foreign-id reference.
+  // participants are resolved by the address matcher, and conversation
+  // attribution comes from the conversation mapping rather than a foreign-id
+  // reference.
   "emailMessage",
-  "slackMessage",
+  "conversationMessage",
 ] as const;
 
 export type TargetObject = (typeof TARGET_OBJECTS)[number];

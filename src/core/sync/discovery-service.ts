@@ -57,7 +57,7 @@ export async function discoverFields(
 
   // The objects this provider's handler actually writes, not every object the
   // function could contain. A function with two message objects would otherwise
-  // make Gmail discover fields for the Slack object and cache an empty answer
+  // make Gmail discover fields for the conversation object and cache an empty answer
   // against it. Falling back to the function's objects keeps a declared but
   // unbuilt pair discoverable for free-text entry.
   const handler = getSyncHandler(functionName, integration.providerName);

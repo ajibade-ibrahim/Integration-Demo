@@ -4,33 +4,31 @@
  * DELETE — remove a mapping and its conversation's messages.
  *
  * Every request is scoped with `findIntegrationForUser`, so an id from another
- * tenant answers 404. The POST re-validates the conversation with Slack rather
- * than trusting the client's kind and label: the picker's list can be stale, and
- * Slack silently omits archived, unshared or re-keyed conversations.
+ * tenant answers 404. The provider adapter is resolved from the integration's
+ * `providerName`, so Slack and Teams share this route without either being
+ * imported here. The POST re-validates the conversation with the provider
+ * rather than trusting the client's kind and label: the picker's list can be
+ * stale, and providers silently omit archived, unshared or re-keyed
+ * conversations.
  */
 
 import { NextResponse } from "next/server";
 import { bootstrap, COMMUNICATION_FUNCTION } from "@/core/bootstrap";
 import { getValidToken, refreshToken } from "@/core/oauth/oauth-service";
-import { SLACK_PROVIDER_NAME } from "@/core/providers/slack/provider";
-import {
-  listConversationMembers,
-  listEligibleConversations,
-  validateConversationForMapping,
-} from "@/core/providers/slack/conversations";
+import { conversationProviderAdapter } from "@/core/registries/conversation-provider-registry";
 import {
   customerBelongsToUser,
-  deleteSlackConversationMapping,
-  findSlackConversationMapping,
-  listSlackConversationMappings,
-  upsertSlackConversationMapping,
-} from "@/core/repositories/slack-conversation-mapping-repository";
+  deleteConversationMapping,
+  findConversationMapping,
+  listConversationMappings,
+  upsertConversationMapping,
+} from "@/core/repositories/conversation-mapping-repository";
 import { findIntegrationForUser } from "@/core/repositories/integration-repository";
 import { ReauthorizationRequiredError } from "@/core/sync/errors";
 import type { HandlerContext } from "@/core/types/registry";
 import { currentUserId } from "@/lib/current-user";
 
-type SlackContext = Omit<HandlerContext, "requestedSourcePaths">;
+type ConversationContext = Omit<HandlerContext, "requestedSourcePaths">;
 
 function reconnectResponse(error: unknown): NextResponse | undefined {
   if (!(error instanceof ReauthorizationRequiredError)) return undefined;
@@ -43,16 +41,19 @@ function reconnectResponse(error: unknown): NextResponse | undefined {
 async function resolveIntegration(id: string) {
   const integration = await findIntegrationForUser(id, await currentUserId());
   if (integration === undefined) return undefined;
-  if (
-    integration.providerName !== SLACK_PROVIDER_NAME ||
-    !integration.functionNames.includes(COMMUNICATION_FUNCTION)
-  ) {
+  if (!integration.functionNames.includes(COMMUNICATION_FUNCTION)) {
+    return undefined;
+  }
+  if (conversationProviderAdapter(integration.providerName) === undefined) {
     return undefined;
   }
   return integration;
 }
 
-async function slackContext(integrationId: string): Promise<SlackContext> {
+async function conversationContext(
+  integrationId: string,
+  providerLabel: string
+): Promise<ConversationContext> {
   // `getValidToken` reports a failed refresh as a plain error after marking the
   // integration `requires_reauthorization`. To this route that is still "the
   // user must reconnect", so translate it into the one error the response
@@ -61,7 +62,7 @@ async function slackContext(integrationId: string): Promise<SlackContext> {
     throw new ReauthorizationRequiredError(
       error instanceof Error
         ? error.message
-        : "Slack credentials are no longer usable"
+        : `${providerLabel} credentials are no longer usable`
     );
   });
   return {
@@ -69,11 +70,15 @@ async function slackContext(integrationId: string): Promise<SlackContext> {
     accessToken: token.accessToken,
     metadata: token.metadata,
     refreshAccessToken: async () => {
-      const refreshed = await refreshToken(integrationId).catch((error: unknown) => {
-        throw new ReauthorizationRequiredError(
-          error instanceof Error ? error.message : "Slack token refresh failed"
-        );
-      });
+      const refreshed = await refreshToken(integrationId).catch(
+        (error: unknown) => {
+          throw new ReauthorizationRequiredError(
+            error instanceof Error
+              ? error.message
+              : `${providerLabel} token refresh failed`
+          );
+        }
+      );
       return {
         accessToken: refreshed.accessToken,
         metadata: refreshed.metadata,
@@ -100,11 +105,16 @@ export async function GET(
     );
   }
 
+  const adapter = conversationProviderAdapter(integration.providerName);
+  if (adapter === undefined) {
+    return NextResponse.json({ error: "Integration not found" }, { status: 404 });
+  }
+
   try {
-    const ctx = await slackContext(integration.id);
+    const ctx = await conversationContext(integration.id, adapter.label);
     const [mappings, conversations] = await Promise.all([
-      listSlackConversationMappings(integration.id),
-      listEligibleConversations(ctx),
+      listConversationMappings(integration.id),
+      adapter.listEligibleConversations(ctx),
     ]);
     return NextResponse.json({ mappings, conversations });
   } catch (error) {
@@ -140,6 +150,11 @@ export async function POST(
     );
   }
 
+  const adapter = conversationProviderAdapter(integration.providerName);
+  if (adapter === undefined) {
+    return NextResponse.json({ error: "Integration not found" }, { status: 404 });
+  }
+
   const body = (await request.json().catch(() => ({}))) as PostBody;
   if (
     typeof body.conversationId !== "string" ||
@@ -163,8 +178,11 @@ export async function POST(
   }
 
   try {
-    const ctx = await slackContext(integration.id);
-    const validation = await validateConversationForMapping(ctx, conversationId);
+    const ctx = await conversationContext(integration.id, adapter.label);
+    const validation = await adapter.validateConversationForMapping(
+      ctx,
+      conversationId
+    );
     if (!validation.ok) {
       return NextResponse.json({ error: validation.error }, { status: 400 });
     }
@@ -172,21 +190,22 @@ export async function POST(
     // A member snapshot is refreshed here so the detail page has people to show
     // before the next message sync. A lookup failure must not block saving the
     // mapping: `undefined` keeps any previous snapshot and the next sync retries.
-    let members: Awaited<ReturnType<typeof listConversationMembers>>;
+    let members: Awaited<ReturnType<typeof adapter.listConversationMembers>>;
     try {
-      members = await listConversationMembers(
+      members = await adapter.listConversationMembers(
         ctx,
-        validation.conversation.conversationId
+        validation.conversation.conversationId,
+        validation.conversation.conversationKind
       );
     } catch (error) {
       console.warn(
-        `[slack] Member snapshot for ${validation.conversation.conversationId} failed: ${
+        `[conversations] Member snapshot for ${validation.conversation.conversationId} failed: ${
           error instanceof Error ? error.message : "unknown error"
         }`
       );
     }
 
-    await upsertSlackConversationMapping({
+    await upsertConversationMapping({
       integrationId: integration.id,
       conversationId: validation.conversation.conversationId,
       kind: validation.conversation.conversationKind,
@@ -232,7 +251,7 @@ export async function DELETE(
     );
   }
 
-  const existing = await findSlackConversationMapping(integration.id, conversationId);
+  const existing = await findConversationMapping(integration.id, conversationId);
   if (existing === undefined) {
     return NextResponse.json(
       { error: "This conversation is not mapped" },
@@ -240,6 +259,6 @@ export async function DELETE(
     );
   }
 
-  await deleteSlackConversationMapping(integration.id, conversationId);
+  await deleteConversationMapping(integration.id, conversationId);
   return NextResponse.json({ ok: true });
 }

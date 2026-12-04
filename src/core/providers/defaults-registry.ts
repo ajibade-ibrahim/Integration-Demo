@@ -46,6 +46,8 @@ import { slackCommunicationDefaults } from "./slack/defaults";
 import { SLACK_PROVIDER_NAME } from "./slack/provider";
 import { outlookCommunicationDefaults } from "./outlook/defaults";
 import { OUTLOOK_PROVIDER_NAME } from "./outlook/provider";
+import { teamsCommunicationDefaults } from "./teams/defaults";
+import { TEAMS_PROVIDER_NAME } from "./teams/provider";
 
 const DEFAULTS: Record<string, readonly FieldMappingRule[]> = {
   [`identity:${HUBSPOT_PROVIDER_NAME}`]: hubspotIdentityDefaults,
@@ -69,6 +71,7 @@ const DEFAULTS: Record<string, readonly FieldMappingRule[]> = {
   [`communication:${GMAIL_PROVIDER_NAME}`]: gmailCommunicationDefaults,
   [`communication:${SLACK_PROVIDER_NAME}`]: slackCommunicationDefaults,
   [`communication:${OUTLOOK_PROVIDER_NAME}`]: outlookCommunicationDefaults,
+  [`communication:${TEAMS_PROVIDER_NAME}`]: teamsCommunicationDefaults,
 };
 
 export function defaultMappingsFor(

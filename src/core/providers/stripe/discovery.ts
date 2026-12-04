@@ -270,7 +270,7 @@ export const stripeFieldDiscovery: FieldDiscovery = {
       case "agreementEntitlement":
       case "agreementDiscount":
       case "emailMessage":
-      case "slackMessage":
+      case "conversationMessage":
         return [];
       // An invoice's metadata is its own, so it is sampled from the invoices
       // endpoint like every other top-level object's.

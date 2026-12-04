@@ -46,10 +46,11 @@ import {
   createIntegrationFromDraft,
   finalizeConnection,
 } from "../integrations/connection";
-import { clearSlackConversationDataForIntegration } from "../repositories/slack-conversation-mapping-repository";
+import { clearConversationDataForIntegration } from "../repositories/conversation-mapping-repository";
 import { clearEmailMessageDataForIntegration } from "../repositories/email-message-repository";
 import { SLACK_PROVIDER_NAME } from "../providers/slack/provider";
 import { OUTLOOK_PROVIDER_NAME } from "../providers/outlook/provider";
+import { TEAMS_PROVIDER_NAME } from "../providers/teams/provider";
 import type { ProviderMetadata } from "../types/registry";
 
 /** Refresh this far ahead of expiry so a sync never starts on a dying token. */
@@ -383,8 +384,21 @@ async function completeReconnectCallback(
         previousUser !== nextUser;
 
       if (workspaceChanged || authorizingUserChanged) {
-        await clearSlackConversationDataForIntegration(integrationId);
+        await clearConversationDataForIntegration(integrationId);
       }
+    }
+
+    // A Teams credential names both the tenant and the authorizing user. Either
+    // changing means the visible conversations and the provider's own ids are
+    // no longer what the stored mappings were built from. The comparison reuses
+    // the immutable `tid`/`oid` pair and refuses to clear when a change cannot
+    // be proven.
+    if (
+      provider.name === TEAMS_PROVIDER_NAME &&
+      stored !== undefined &&
+      outlookAccountChanged(stored.metadata, parsed.metadata)
+    ) {
+      await clearConversationDataForIntegration(integrationId);
     }
 
     // An Outlook credential names one mailbox. Re-pointing the same

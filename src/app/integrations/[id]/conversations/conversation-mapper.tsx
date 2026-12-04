@@ -1,16 +1,18 @@
 "use client";
 
 /**
- * Map Slack conversations to customers.
+ * Map provider conversations to customers.
  *
  * Mapped conversations that are no longer eligible are kept in the list rather
- * than dropped. Slack omits archived, unshared or re-keyed conversations from
- * its list silently, so dropping them here would leave a mapping the user could
- * never remove. They are shown as unavailable with the remove action intact.
+ * than dropped. Providers omit archived, unshared or re-keyed conversations
+ * from their list silently, so dropping them here would leave a mapping the
+ * user could never remove. They are shown as unavailable with the remove action
+ * intact.
  */
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import type { ConversationKind } from "@/core/communication/types";
 
 export interface ConversationRow {
   conversationId: string;
@@ -30,19 +32,24 @@ interface CustomerChoice {
   integrationLabel: string;
 }
 
-const KIND_LABELS: Record<string, string> = {
-  shared_channel: "Shared channel",
-  connect_dm: "Connect DM",
-  group_dm: "Group DM",
-};
+interface KindLabel {
+  singular: string;
+  plural: string;
+}
 
 export function ConversationMapper({
   integrationId,
+  providerLabel,
+  kindLabels,
+  emptyCopy,
   rows: initialRows,
   customers,
   disabled,
 }: {
   integrationId: string;
+  providerLabel: string;
+  kindLabels: Readonly<Partial<Record<ConversationKind, KindLabel>>>;
+  emptyCopy: string;
   rows: ConversationRow[];
   customers: CustomerChoice[];
   disabled: boolean;
@@ -94,7 +101,7 @@ export function ConversationMapper({
         setError(
           row.conversationId,
           body.reconnect === true
-            ? "Slack needs to be reconnected before mappings can be saved."
+            ? `${providerLabel} needs to be reconnected before mappings can be saved.`
             : body.error ?? "Could not save the mapping."
         );
         return;
@@ -140,7 +147,7 @@ export function ConversationMapper({
         setError(
           row.conversationId,
           body.reconnect === true
-            ? "Slack needs to be reconnected before mappings can be removed."
+            ? `${providerLabel} needs to be reconnected before mappings can be removed.`
             : body.error ?? "Could not remove the mapping."
         );
         return;
@@ -160,9 +167,7 @@ export function ConversationMapper({
   if (rows.length === 0) {
     return (
       <p className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">
-        No eligible Slack conversations were found. A shared channel, an external
-        DM, or a group DM with an external person is required. Private shared
-        channels the authorizing user is not in are not offered.
+        {emptyCopy}
       </p>
     );
   }
@@ -192,6 +197,11 @@ export function ConversationMapper({
                   <p className="mt-0.5 font-mono text-[11px] text-slate-400">
                     {row.conversationId}
                   </p>
+                  <p className="mt-1">
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700">
+                      {providerLabel}
+                    </span>
+                  </p>
                   {errors[row.conversationId] !== undefined && (
                     <p className="mt-2 text-xs text-red-700">
                       {errors[row.conversationId]}
@@ -199,7 +209,8 @@ export function ConversationMapper({
                   )}
                 </td>
                 <td className="px-4 py-3 text-slate-700">
-                  {KIND_LABELS[row.conversationKind] ?? row.conversationKind}
+                  {kindLabels[row.conversationKind as ConversationKind]?.singular ??
+                    row.conversationKind}
                 </td>
                 <td className="px-4 py-3">
                   {row.available ? (
@@ -271,7 +282,8 @@ export function ConversationMapper({
                       <button
                         type="button"
                         // Removal is local (mapping + messages) and does not
-                        // call Slack, so it stays available while reconnecting.
+                        // call the provider, so it stays available while
+                        // reconnecting.
                         disabled={isBusy}
                         onClick={() => void remove(row)}
                         className="rounded-lg border border-red-200 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"

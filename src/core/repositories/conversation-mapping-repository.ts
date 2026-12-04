@@ -1,11 +1,11 @@
 /**
- * Slack conversation-to-customer mapping persistence.
+ * Conversation-to-customer mapping persistence.
  *
- * The mapping is the source of truth for Slack: a conversation with no row here
- * is never fetched. Every write therefore has to reset the communication
- * function's complete-pass state, because the set of conversations a complete
- * acquisition covers has changed. Leaving the watermark alone would make the
- * next run incremental against a window that no longer describes what was read.
+ * The mapping is the source of truth: a conversation with no row here is never
+ * fetched. Every write therefore has to reset the communication function's
+ * complete-pass state, because the set of conversations a complete acquisition
+ * covers has changed. Leaving the watermark alone would make the next run
+ * incremental against a window that no longer describes what was read.
  *
  * Messages and members cascade from a deleted mapping, so removal is a plain
  * delete rather than the prefix match the generic message table needed.
@@ -15,9 +15,9 @@ import type { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/prisma";
 import type {
-  SlackConversationKind,
-  SlackConversationMappingView,
-  SlackConversationMemberSnapshot,
+  ConversationKind,
+  ConversationMappingView,
+  ConversationMemberSnapshot,
 } from "../communication/types";
 
 const COMMUNICATION_FUNCTION = "communication";
@@ -48,10 +48,10 @@ export async function resetCommunicationSyncState(
   await resetCommunicationSyncStateWith(prisma, integrationId);
 }
 
-export async function listSlackConversationMappings(
+export async function listConversationMappings(
   integrationId: string
-): Promise<SlackConversationMappingView[]> {
-  const rows = await prisma.slackConversationMapping.findMany({
+): Promise<ConversationMappingView[]> {
+  const rows = await prisma.conversationMapping.findMany({
     where: { integrationId },
     orderBy: { label: "asc" },
     select: {
@@ -67,7 +67,7 @@ export async function listSlackConversationMappings(
   return rows.map((row) => ({
     mappingId: row.id,
     conversationId: row.conversationId,
-    conversationKind: row.conversationKind as SlackConversationKind,
+    conversationKind: row.conversationKind as ConversationKind,
     label: row.label,
     customerId: row.customerId,
     customerName: row.customer.name,
@@ -77,17 +77,17 @@ export async function listSlackConversationMappings(
   }));
 }
 
-export async function countSlackConversationMappings(
+export async function countConversationMappings(
   integrationId: string
 ): Promise<number> {
-  return prisma.slackConversationMapping.count({ where: { integrationId } });
+  return prisma.conversationMapping.count({ where: { integrationId } });
 }
 
-export async function findSlackConversationMapping(
+export async function findConversationMapping(
   integrationId: string,
   conversationId: string
 ): Promise<{ conversationId: string; customerId: string } | undefined> {
-  const row = await prisma.slackConversationMapping.findUnique({
+  const row = await prisma.conversationMapping.findUnique({
     where: {
       integrationId_conversationId: { integrationId, conversationId },
     },
@@ -96,10 +96,10 @@ export async function findSlackConversationMapping(
   return row ?? undefined;
 }
 
-export interface UpsertSlackConversationMappingInput {
+export interface UpsertConversationMappingInput {
   integrationId: string;
   conversationId: string;
-  kind: SlackConversationKind;
+  kind: ConversationKind;
   label: string;
   customerId: string;
   /**
@@ -107,22 +107,22 @@ export interface UpsertSlackConversationMappingInput {
    * attempted; the stored snapshot is then left alone. An empty array is a
    * genuine empty conversation and replaces it.
    */
-  members?: readonly SlackConversationMemberSnapshot[];
+  members?: readonly ConversationMemberSnapshot[];
 }
 
 async function replaceMembersWith(
   db: Prisma.TransactionClient,
   integrationId: string,
   mappingId: string,
-  members: readonly SlackConversationMemberSnapshot[]
+  members: readonly ConversationMemberSnapshot[]
 ): Promise<void> {
-  const ids = members.map((member) => member.slackUserId);
+  const ids = members.map((member) => member.providerUserId);
 
-  await db.slackConversationMember.deleteMany({
+  await db.conversationMember.deleteMany({
     where: {
       integrationId,
       mappingId,
-      ...(ids.length === 0 ? {} : { slackUserId: { notIn: ids } }),
+      ...(ids.length === 0 ? {} : { providerUserId: { notIn: ids } }),
     },
   });
 
@@ -132,14 +132,17 @@ async function replaceMembersWith(
       email: member.email ?? null,
       isExternal: member.isExternal,
     };
-    await db.slackConversationMember.upsert({
+    await db.conversationMember.upsert({
       where: {
-        mappingId_slackUserId: { mappingId, slackUserId: member.slackUserId },
+        mappingId_providerUserId: {
+          mappingId,
+          providerUserId: member.providerUserId,
+        },
       },
       create: {
         integrationId,
         mappingId,
-        slackUserId: member.slackUserId,
+        providerUserId: member.providerUserId,
         ...data,
       },
       update: data,
@@ -158,12 +161,12 @@ async function replaceMembersWith(
  * links immediately. Waiting for the rescan would show a contact belonging to
  * the previous customer until the run completes.
  */
-export async function upsertSlackConversationMapping(
-  input: UpsertSlackConversationMappingInput
+export async function upsertConversationMapping(
+  input: UpsertConversationMappingInput
 ): Promise<void> {
   await prisma.$transaction(
     async (tx) => {
-      const existing = await tx.slackConversationMapping.findUnique({
+      const existing = await tx.conversationMapping.findUnique({
         where: {
           integrationId_conversationId: {
             integrationId: input.integrationId,
@@ -173,7 +176,7 @@ export async function upsertSlackConversationMapping(
         select: { id: true, customerId: true },
       });
 
-      const mapping = await tx.slackConversationMapping.upsert({
+      const mapping = await tx.conversationMapping.upsert({
         where: {
           integrationId_conversationId: {
             integrationId: input.integrationId,
@@ -205,7 +208,7 @@ export async function upsertSlackConversationMapping(
       }
 
       if (existing !== null && existing.customerId !== input.customerId) {
-        await tx.slackMessage.updateMany({
+        await tx.conversationMessage.updateMany({
           where: {
             integrationId: input.integrationId,
             mappingId: mapping.id,
@@ -227,13 +230,13 @@ export async function upsertSlackConversationMapping(
  *   conversation that was never mapped rather than reporting success for a
  *   no-op.
  */
-export async function deleteSlackConversationMapping(
+export async function deleteConversationMapping(
   integrationId: string,
   conversationId: string
 ): Promise<boolean> {
   return prisma.$transaction(
     async (tx) => {
-      const deleted = await tx.slackConversationMapping.deleteMany({
+      const deleted = await tx.conversationMapping.deleteMany({
         where: { integrationId, conversationId },
       });
       if (deleted.count === 0) return false;
@@ -246,19 +249,19 @@ export async function deleteSlackConversationMapping(
 }
 
 /**
- * Delete every Slack mapping for one integration, cascading its messages and
- * member rows.
+ * Delete every conversation mapping for one integration, cascading its
+ * messages and member rows.
  *
- * Used when the credential now points at a different workspace or a different
- * authorizing user: the visible conversation set and the provider's ids are no
- * longer the same, so nothing keyed by either can be trusted.
+ * Used when the credential now points at a different tenant or authorizing
+ * user: the visible conversation set and the provider's ids are no longer the
+ * same, so nothing keyed by either can be trusted.
  */
-export async function clearSlackConversationDataForIntegration(
+export async function clearConversationDataForIntegration(
   integrationId: string
 ): Promise<void> {
   await prisma.$transaction(
     async (tx) => {
-      await tx.slackConversationMapping.deleteMany({ where: { integrationId } });
+      await tx.conversationMapping.deleteMany({ where: { integrationId } });
       await resetCommunicationSyncStateWith(tx, integrationId);
     },
     { timeout: 30_000 }
@@ -266,38 +269,38 @@ export async function clearSlackConversationDataForIntegration(
 }
 
 /**
- * Root `ts` values already stored for each mapped conversation.
+ * Root ids already stored for each mapped conversation.
  *
  * Stored directly on the message now, so no prefix splitting is needed.
  * Incremental runs use this to refresh replies to roots that have fallen out of
  * the overlap window without scanning the conversation's whole history.
  */
-export async function listSlackThreadRoots(
+export async function listConversationThreadRoots(
   integrationId: string,
   conversationIds: readonly string[]
 ): Promise<Map<string, string[]>> {
   if (conversationIds.length === 0) return new Map();
 
-  const rows = await prisma.slackMessage.findMany({
+  const rows = await prisma.conversationMessage.findMany({
     where: {
       integrationId,
       mapping: { conversationId: { in: [...conversationIds] } },
     },
     select: {
       mappingId: true,
-      threadRootTs: true,
+      threadRootId: true,
       mapping: { select: { conversationId: true } },
     },
-    distinct: ["mappingId", "threadRootTs"],
+    distinct: ["mappingId", "threadRootId"],
   });
 
   const rootsByConversation = new Map<string, string[]>();
   for (const row of rows) {
-    if (row.threadRootTs === "") continue;
+    if (row.threadRootId === "") continue;
     const conversationId = row.mapping.conversationId;
     rootsByConversation.set(conversationId, [
       ...(rootsByConversation.get(conversationId) ?? []),
-      row.threadRootTs,
+      row.threadRootId,
     ]);
   }
 

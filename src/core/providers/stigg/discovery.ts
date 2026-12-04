@@ -378,7 +378,7 @@ export const stiggFieldDiscovery: FieldDiscovery = {
       case "invoiceLine":
       case "payment":
       case "emailMessage":
-      case "slackMessage":
+      case "conversationMessage":
         return [];
     }
   },

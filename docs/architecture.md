@@ -93,7 +93,7 @@ Three consequences worth remembering:
 | **Billing** | Ready | Stripe, Chargebee; Metrifox (invoice summaries only — its API exposes no invoice lines or payment list) |
 | **Support** | Not selectable yet | No handler; scope declarations remain for the roadmap |
 | **Usage** | Not selectable yet | No handler; scope declarations remain for the roadmap |
-| **Communication** | Ready | Gmail (mailbox history); Slack (only conversations mapped to a customer, read with a user token) |
+| **Communication** | Ready | Gmail and Outlook (mailbox history); Slack and Microsoft Teams (only conversations mapped to a customer, read with a user token) |
 
 Unbuilt functions are deliberately still visible on the New integration page,
 marked "no sync yet" and disabled. The scope declarations keep the roadmap and
@@ -103,25 +103,37 @@ system supports this yet" a state the software reports up front, rather than a
 connection that authorizes and then syncs nothing.
 
 Communication has two ingestion shapes, and the difference is deliberate. Gmail
-is mailbox-scoped: the connection reads the authorizing mailbox and joins
-messages to existing customers and contacts by address. Slack is
-conversation-scoped: a user token can see shared channels, Connect DMs and group
-DMs, but the platform does not guess which conversation belongs to which
-customer. A human maps conversations to customers on the Conversations page, and
-only those conversations are read. Every message in a mapped conversation is
-attributed to that customer, with a best-effort contact match for the external
-author when Slack exposes their email.
+and Outlook are mailbox-scoped: the connection reads the authorizing mailbox and
+joins messages to existing customers and contacts by address. Slack and
+Microsoft Teams are conversation-scoped: a user token can see the conversations
+the teammate can access, but the platform does not guess which conversation
+belongs to which customer. A human maps conversations to customers on the
+Conversations page, and only those conversations are read. Every message in a
+mapped conversation is attributed to that customer, with a best-effort contact
+match for the external author when the provider exposes their email. Slack
+offers shared channels, Connect DMs and group DMs; Teams offers shared and
+private channels, standard channels inside private teams, plus 1:1/group chats,
+and only when at least one human participant is external to the connection's
+tenant. A Teams private channel is the lock-icon channel with its own membership
+roster, offered only when the authorizing teammate is a member of it. A standard
+channel is offered only when its parent team's visibility is Private and it has
+an external member; a public-team standard channel (including General in a public
+team) remains out of scope.
 
 The two shapes are stored separately rather than in one generic message table.
-Email has its own rows and address-participant rows; Slack has its own messages
-plus a refreshed snapshot of each mapped conversation's human members. The
-customer UI mirrors that split with separate **Email messages** and **Slack
-conversations** tabs. The email tab lists messages and its detail page shows
-From/To/Cc. The Slack tab lists one row per mapped conversation — including a
-mapped conversation with no stored messages — and its detail page shows the
-conversation, its member snapshot, and a thread-grouped timeline of the latest
-stored messages, with an explicit notice when older history is outside the
-loaded window.
+Email has its own rows and address-participant rows; conversation providers have
+provider-neutral message rows plus a refreshed snapshot of each mapped
+conversation's human members. The customer UI mirrors that split with separate
+**Email messages** and **Conversations** tabs. The email tab lists messages and
+its detail page shows From/To/Cc. The Conversations tab lists one row per mapped
+conversation — including a mapped conversation with no stored messages — with a
+provider filter and source badge, and its detail page shows the conversation,
+its member snapshot, and a thread-grouped timeline of the latest stored
+messages, with an explicit notice when older history is outside the loaded
+window. A message the provider reports as deleted keeps its row and author but
+suppresses its body behind a tombstone placeholder. Slack's kind labels remain
+Connect DM / Group DM; Teams shows Direct chat / Group chat, plus Private channel
+and Private-team channel for its two channel kinds.
 
 ## 4. Connecting a system
 

@@ -138,7 +138,7 @@ export async function PUT(
   }
 
   // The editor already filters to what this handler writes, but the API is the
-  // authority: a Gmail rule must not be allowed to target `slackMessage`, and
+  // authority: a Gmail rule must not be allowed to target `conversationMessage`, and
   // the reverse. Without this a stale or hand-crafted rule set could save and
   // then write nothing on every sync.
   const supported = new Set(

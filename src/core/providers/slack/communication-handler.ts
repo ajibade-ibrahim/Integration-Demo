@@ -18,15 +18,10 @@
  */
 
 import type { RawRecord, TargetObject } from "../../types/common";
-import type { KnownParties } from "../../communication/known-parties";
 import type {
-  SlackAttribution,
-  SlackAuthorContact,
-  SlackAuthorContactCandidate,
-  SlackConversationMappingView,
-  SlackConversationMemberSnapshot,
+  ConversationMappingView,
+  ConversationMemberSnapshot,
 } from "../../communication/types";
-import { EMAIL_MATCH_KINDS } from "../../communication/types";
 import type {
   ExternalRefs,
   HandlerContext,
@@ -34,7 +29,7 @@ import type {
   SyncHandler,
 } from "../../types/registry";
 import { communicationConfig } from "../../communication/config";
-import { matchAuthorContactsForCustomer } from "../../communication/matching";
+import { buildConversationAttribution } from "../../communication/attribution";
 import { asArray, asRecord, asString } from "../http";
 import {
   dateToSlackTs,
@@ -51,12 +46,12 @@ import { listConversationMembers } from "./conversations";
 export const MAX_TRACKED_THREAD_REFRESHES = 500;
 
 interface RecordInfo {
-  mapping: SlackConversationMappingView;
+  mapping: ConversationMappingView;
   authorExternal: boolean;
   /** Resolved authorizing address when token metadata lacked one. */
   mailboxEmail?: string;
   /** `undefined` means the member lookup could not complete. */
-  conversationMembers?: readonly SlackConversationMemberSnapshot[];
+  conversationMembers?: readonly ConversationMemberSnapshot[];
 }
 
 /**
@@ -82,93 +77,17 @@ function conversationSkippable(error: unknown): boolean {
   );
 }
 
-function chooseAuthorContact(
-  candidates: readonly SlackAuthorContactCandidate[],
-  mapping: SlackConversationMappingView
-): SlackAuthorContact | undefined {
-  const best = [...candidates].sort((a, b) => {
-    if (a.rank !== b.rank) return b.rank - a.rank;
-    const kind = EMAIL_MATCH_KINDS.indexOf(a.matchKind) -
-      EMAIL_MATCH_KINDS.indexOf(b.matchKind);
-    if (kind !== 0) return kind;
-    return a.partyKey.localeCompare(b.partyKey);
-  })[0];
-
-  if (best === undefined) return undefined;
-
-  return {
-    contactId: best.contactId,
-    customerId: mapping.customerId,
-    ...(best.customerAccountId === undefined
-      ? {}
-      : { customerAccountId: best.customerAccountId }),
-    matchKind: best.matchKind,
-    matchedValue: best.matchedValue,
-    rank: best.rank,
-  };
-}
-
-/**
- * Attribution for one Slack message: the mapped customer is primary, and the
- * external author may add a contact belonging to that same customer.
- *
- * Exported as a pure function because the rule is the security boundary — no
- * other company may be attributed through a mapped conversation — and testing
- * it should not require an HTTP server.
- */
-export function buildSlackAttribution(args: {
-  mapping: SlackConversationMappingView;
-  authorEmail?: string;
-  authorExternal: boolean;
-  knownParties?: KnownParties;
-  mailboxEmail?: string;
-  conversationMembers?: readonly SlackConversationMemberSnapshot[];
-}): SlackAttribution {
-  const { mapping } = args;
-
-  let authorContact: SlackAuthorContact | undefined;
-  if (
-    args.authorExternal &&
-    args.authorEmail !== undefined &&
-    args.knownParties !== undefined
-  ) {
-    const parties =
-      args.mailboxEmail !== undefined &&
-      args.knownParties.mailboxEmail === undefined
-        ? { ...args.knownParties, mailboxEmail: args.mailboxEmail }
-        : args.knownParties;
-
-    authorContact = chooseAuthorContact(
-      matchAuthorContactsForCustomer({
-        knownParties: parties,
-        addresses: [args.authorEmail],
-        customerId: mapping.customerId,
-      }),
-      mapping
-    );
-  }
-
-  return {
-    kind: "slack",
-    mappingId: mapping.mappingId,
-    customerId: mapping.customerId,
-    authorExternal: args.authorExternal,
-    ...(authorContact === undefined ? {} : { authorContact }),
-    ...(args.conversationMembers === undefined
-      ? {}
-      : { conversationMembers: args.conversationMembers }),
-  };
-}
+export { buildConversationAttribution as buildSlackAttribution };
 
 export const slackCommunicationHandler: SyncHandler = {
-  objects: ["slackMessage"],
-  attributionObjects: ["slackMessage"],
+  objects: ["conversationMessage"],
+  attributionObjects: ["conversationMessage"],
   conversationScoped: true,
   requiresKnownParties: false,
   streaming: true,
 
   async *fetchPages(ctx: HandlerContext): AsyncIterable<SourcePage> {
-    const mappings = ctx.slackConversationMappings;
+    const mappings = ctx.conversationMappings;
     if (mappings === undefined) {
       throw new Error(
         "Slack communication sync started without conversation mappings"
@@ -182,7 +101,7 @@ export const slackCommunicationHandler: SyncHandler = {
     }
 
     if (mappings.length === 0) {
-      yield { object: "slackMessage", records: [], complete: true };
+      yield { object: "conversationMessage", records: [], complete: true };
       return;
     }
 
@@ -220,8 +139,8 @@ export const slackCommunicationHandler: SyncHandler = {
 
     async function addMessage(
       raw: Record<string, unknown>,
-      mapping: SlackConversationMappingView,
-      members: readonly SlackConversationMemberSnapshot[] | undefined
+      mapping: ConversationMappingView,
+      members: readonly ConversationMemberSnapshot[] | undefined
     ): Promise<void> {
       if (!isIngestibleMessage(raw)) return;
 
@@ -241,15 +160,17 @@ export const slackCommunicationHandler: SyncHandler = {
       if (seen.has(externalId)) return;
       seen.add(externalId);
 
-      const threadRootTs = asString(raw["thread_ts"]) ?? ts;
+      const threadRootId = asString(raw["thread_ts"]) ?? ts;
       const authorExternal = users.isExternal(author);
       const text = asString(raw["text"]);
       const snippet = snippetOf(raw);
 
       const record: RawRecord = {
         ts,
+        messageId: ts,
+        conversationId: mapping.conversationId,
         channelId: mapping.conversationId,
-        threadRootTs,
+        threadRootId,
         conversationLabel: mapping.label,
         conversationKind: mapping.conversationKind,
         authorId,
@@ -335,7 +256,7 @@ export const slackCommunicationHandler: SyncHandler = {
       const pages: SourcePage[] = [];
       while (buffer.length >= config.pageSize) {
         pages.push({
-          object: "slackMessage",
+          object: "conversationMessage",
           records: buffer.splice(0, config.pageSize),
         });
       }
@@ -401,7 +322,7 @@ export const slackCommunicationHandler: SyncHandler = {
       // Incremental only: refresh threads already tracked in the window. A
       // thread with no message inside the retained window is out of scope — it
       // cannot be discovered without reading the workspace's entire history.
-      const tracked = ctx.slackThreadRoots?.get(mapping.conversationId) ?? [];
+      const tracked = ctx.conversationThreadRoots?.get(mapping.conversationId) ?? [];
       for (const rootTs of tracked) {
         if (processedThreadRoots.has(`${mapping.conversationId}:${rootTs}`)) {
           continue;
@@ -440,13 +361,13 @@ export const slackCommunicationHandler: SyncHandler = {
     }
 
     if (buffer.length > 0) {
-      yield { object: "slackMessage", records: buffer.splice(0, buffer.length) };
+      yield { object: "conversationMessage", records: buffer.splice(0, buffer.length) };
     }
 
     // The final page is the only one that claims completeness. A page-limited
     // or capped run withholds it so the watermark and prune do not run.
     yield {
-      object: "slackMessage",
+      object: "conversationMessage",
       records: [],
       complete: !truncated && !trackedCapHit,
     };
@@ -464,12 +385,12 @@ export const slackCommunicationHandler: SyncHandler = {
   },
 
   attributionsOf(record, object, ctx) {
-    if (object !== "slackMessage") return undefined;
+    if (object !== "conversationMessage") return undefined;
 
     const info = infoByRecord.get(record);
     if (info === undefined) return undefined;
 
-    return buildSlackAttribution({
+    return buildConversationAttribution({
       mapping: info.mapping,
       authorExternal: info.authorExternal,
       ...(asString(record["authorEmail"]) === undefined

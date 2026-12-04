@@ -197,11 +197,11 @@ describe("shipped default mappings", () => {
 
     expect(rules.length).toBeGreaterThan(0);
     expect(new Set(rules.map((rule) => rule.targetObject))).toEqual(
-      new Set(["slackMessage"])
+      new Set(["conversationMessage"])
     );
     // Every required Slack field, and no Gmail-only address/subject targets.
     expect(targets).toContain("authorId");
-    expect(targets).toContain("threadRootTs");
+    expect(targets).toContain("threadRootId");
     expect(targets).toContain("sentAt");
     expect(targets).toContain("direction");
     expect(targets).not.toContain("fromEmail");
@@ -224,7 +224,7 @@ describe("shipped default mappings", () => {
     expect(targets).toContain("sentAt");
     expect(targets).toContain("direction");
     expect(targets).not.toContain("authorId");
-    expect(targets).not.toContain("threadRootTs");
+    expect(targets).not.toContain("threadRootId");
   });
 
   it("does not present HubSpot deal inference as agreement facts", () => {

@@ -22,10 +22,10 @@ import {
 } from "@/core/repositories/token-repository";
 import { createFakeClock } from "@/core/sync/clock";
 import {
-  countSlackConversationMappings,
-  deleteSlackConversationMapping,
-  upsertSlackConversationMapping,
-} from "@/core/repositories/slack-conversation-mapping-repository";
+  countConversationMappings,
+  deleteConversationMapping,
+  upsertConversationMapping,
+} from "@/core/repositories/conversation-mapping-repository";
 import {
   buildAuthorizationRequest,
   handleCallback,
@@ -230,10 +230,10 @@ async function seedParties(): Promise<{ acmeId: string; betaId: string }> {
 async function mapConversation(
   conversationId: string,
   customerId: string,
-  kind: "shared_channel" | "connect_dm" | "group_dm" = "shared_channel",
+  kind: "shared_channel" | "direct_chat" | "group_chat" = "shared_channel",
   label = "#acme-support"
 ): Promise<void> {
-  await upsertSlackConversationMapping({
+  await upsertConversationMapping({
     integrationId: INTEGRATION_ID,
     conversationId,
     kind,
@@ -270,7 +270,7 @@ describe("a Slack communication sync", () => {
     await connect();
     const { acmeId } = await seedParties();
     await mapConversation("C-shared", acmeId);
-    await mapConversation("D-dm", acmeId, "connect_dm", "DM with Alice External");
+    await mapConversation("D-dm", acmeId, "direct_chat", "DM with Alice External");
 
     serveSyncApi();
     historyByChannel["C-shared"] = channelThread();
@@ -286,9 +286,9 @@ describe("a Slack communication sync", () => {
     const result = await syncAt("2026-02-01T12:00:00Z");
 
     expect(result.status).toBe("success");
-    expect(result.recordCounts.slackMessage).toBe(3);
+    expect(result.recordCounts.conversationMessage).toBe(3);
 
-    const messages = await prisma.slackMessage.findMany({
+    const messages = await prisma.conversationMessage.findMany({
       where: { integrationId: INTEGRATION_ID },
       include: {
         mapping: { include: { customer: true } },
@@ -304,7 +304,7 @@ describe("a Slack communication sync", () => {
       authorId: "U-me",
       authorName: "Me",
       authorIsExternal: false,
-      threadRootTs: ROOT_TS,
+      threadRootId: ROOT_TS,
       direction: "sent",
     });
     expect(channelRoot?.mapping.label).toBe("#acme-support");
@@ -319,7 +319,7 @@ describe("a Slack communication sync", () => {
       authorName: "Alice External",
       authorEmail: "alice@acme.example",
       authorIsExternal: true,
-      threadRootTs: ROOT_TS,
+      threadRootId: ROOT_TS,
       direction: "received",
     });
     expect(reply?.mapping.customerId).toBe(acmeId);
@@ -336,26 +336,26 @@ describe("a Slack communication sync", () => {
       authorId: "U-alice",
       authorEmail: "alice@acme.example",
       direction: "received",
-      threadRootTs: DM_TS,
+      threadRootId: DM_TS,
     });
     expect(dm?.mapping.label).toBe("DM with Alice External");
 
     // The member snapshot is stored once per mapping, not copied onto messages.
-    const members = await prisma.slackConversationMember.findMany({
+    const members = await prisma.conversationMember.findMany({
       where: { integrationId: INTEGRATION_ID },
     });
     expect(
       members
         .filter((member) => member.mappingId === channelRoot?.mappingId)
-        .map((member) => member.slackUserId)
+        .map((member) => member.providerUserId)
         .sort()
     ).toEqual(["U-alice", "U-me"]);
-    expect(members.find((member) => member.slackUserId === "U-alice")).toMatchObject({
+    expect(members.find((member) => member.providerUserId === "U-alice")).toMatchObject({
       name: "Alice External",
       email: "alice@acme.example",
       isExternal: true,
     });
-    expect(members.find((member) => member.slackUserId === "U-me")).toMatchObject({
+    expect(members.find((member) => member.providerUserId === "U-me")).toMatchObject({
       isExternal: false,
     });
 
@@ -381,7 +381,7 @@ describe("a Slack communication sync", () => {
 
     const first = await syncAt("2026-02-01T12:00:00Z");
     expect(first.status).toBe("success");
-    expect(await prisma.slackMessage.count({ where: { integrationId: INTEGRATION_ID } })).toBe(1);
+    expect(await prisma.conversationMessage.count({ where: { integrationId: INTEGRATION_ID } })).toBe(1);
     expect(calls.replies).toBe(0);
 
     // Beyond the two-day overlap: history is empty, but the stored thread is
@@ -396,7 +396,7 @@ describe("a Slack communication sync", () => {
     expect(second.status).toBe("success");
     expect(calls.replies).toBe(1);
 
-    const messages = await prisma.slackMessage.findMany({
+    const messages = await prisma.conversationMessage.findMany({
       where: { integrationId: INTEGRATION_ID },
       orderBy: { sentAt: "asc" },
     });
@@ -422,7 +422,7 @@ describe("a Slack communication sync", () => {
     const result = await syncAt("2026-02-01T12:00:00Z");
 
     expect(result.status).toBe("success");
-    expect(result.recordCounts.slackMessage).toBe(0);
+    expect(result.recordCounts.conversationMessage).toBe(0);
     const state = await prisma.integrationFunction.findFirstOrThrow({
       where: { integrationId: INTEGRATION_ID, functionName: "communication" },
     });
@@ -459,7 +459,7 @@ describe("a Slack communication sync", () => {
     const result = await syncAt("2026-02-01T12:00:00Z");
 
     expect(result.status).toBe("success");
-    expect(result.recordCounts.slackMessage).toBe(0);
+    expect(result.recordCounts.conversationMessage).toBe(0);
     expect(calls.history).toBe(0);
     const state = await prisma.integrationFunction.findFirstOrThrow({
       where: { integrationId: INTEGRATION_ID, functionName: "communication" },
@@ -487,9 +487,9 @@ describe("a Slack communication sync", () => {
     const result = await syncAt("2026-02-01T12:00:00Z");
 
     expect(result.status).toBe("success");
-    expect(result.recordCounts.slackMessage).toBe(1);
+    expect(result.recordCounts.conversationMessage).toBe(1);
     expect(
-      await prisma.slackMessage.count({ where: { integrationId: INTEGRATION_ID } })
+      await prisma.conversationMessage.count({ where: { integrationId: INTEGRATION_ID } })
     ).toBe(1);
   });
 
@@ -497,15 +497,15 @@ describe("a Slack communication sync", () => {
     await connect();
     const { acmeId } = await seedParties();
     await mapConversation("C-shared", acmeId);
-    const mapping = await prisma.slackConversationMapping.findFirstOrThrow({
+    const mapping = await prisma.conversationMapping.findFirstOrThrow({
       where: { integrationId: INTEGRATION_ID, conversationId: "C-shared" },
       select: { id: true },
     });
-    await prisma.slackConversationMember.create({
+    await prisma.conversationMember.create({
       data: {
         integrationId: INTEGRATION_ID,
         mappingId: mapping.id,
-        slackUserId: "U-stale",
+        providerUserId: "U-stale",
         name: "No Longer Here",
         isExternal: true,
       },
@@ -517,11 +517,11 @@ describe("a Slack communication sync", () => {
     const result = await syncAt("2026-02-01T12:00:00Z");
 
     expect(result.status).toBe("success");
-    const members = await prisma.slackConversationMember.findMany({
+    const members = await prisma.conversationMember.findMany({
       where: { mappingId: mapping.id },
-      orderBy: { slackUserId: "asc" },
+      orderBy: { providerUserId: "asc" },
     });
-    expect(members.map((member) => member.slackUserId)).toEqual([
+    expect(members.map((member) => member.providerUserId)).toEqual([
       "U-alice",
       "U-me",
     ]);
@@ -531,23 +531,23 @@ describe("a Slack communication sync", () => {
     await connect();
     const { acmeId } = await seedParties();
     await mapConversation("C-shared", acmeId);
-    const mapping = await prisma.slackConversationMapping.findFirstOrThrow({
+    const mapping = await prisma.conversationMapping.findFirstOrThrow({
       where: { integrationId: INTEGRATION_ID, conversationId: "C-shared" },
       select: { id: true },
     });
-    await prisma.slackConversationMember.createMany({
+    await prisma.conversationMember.createMany({
       data: [
         {
           integrationId: INTEGRATION_ID,
           mappingId: mapping.id,
-          slackUserId: "U-me",
+          providerUserId: "U-me",
           name: "Me",
           isExternal: false,
         },
         {
           integrationId: INTEGRATION_ID,
           mappingId: mapping.id,
-          slackUserId: "U-alice",
+          providerUserId: "U-alice",
           name: "Alice External",
           isExternal: true,
         },
@@ -566,7 +566,7 @@ describe("a Slack communication sync", () => {
 
     expect(result.status).toBe("success");
     expect(
-      await prisma.slackConversationMember.count({
+      await prisma.conversationMember.count({
         where: { mappingId: mapping.id },
       })
     ).toBe(2);
@@ -583,13 +583,13 @@ describe("mapping lifecycle", () => {
     historyByChannel["C-shared"] = [message(ROOT_TS, "U-alice", "Hello")];
     await syncAt("2026-02-01T12:00:00Z");
 
-    expect(await prisma.slackMessage.count({ where: { integrationId: INTEGRATION_ID } })).toBe(1);
+    expect(await prisma.conversationMessage.count({ where: { integrationId: INTEGRATION_ID } })).toBe(1);
     let state = await prisma.integrationFunction.findFirstOrThrow({
       where: { integrationId: INTEGRATION_ID, functionName: "communication" },
     });
     expect(state.lastCompleteSyncAt).not.toBeNull();
 
-    await upsertSlackConversationMapping({
+    await upsertConversationMapping({
       integrationId: INTEGRATION_ID,
       conversationId: "C-shared",
       kind: "shared_channel",
@@ -603,13 +603,13 @@ describe("mapping lifecycle", () => {
     expect(state.syncFingerprint).toBeNull();
 
     await expect(
-      deleteSlackConversationMapping(INTEGRATION_ID, "C-shared")
+      deleteConversationMapping(INTEGRATION_ID, "C-shared")
     ).resolves.toBe(true);
-    expect(await prisma.slackMessage.count({ where: { integrationId: INTEGRATION_ID } })).toBe(0);
-    expect(await countSlackConversationMappings(INTEGRATION_ID)).toBe(0);
+    expect(await prisma.conversationMessage.count({ where: { integrationId: INTEGRATION_ID } })).toBe(0);
+    expect(await countConversationMappings(INTEGRATION_ID)).toBe(0);
 
     await expect(
-      deleteSlackConversationMapping(INTEGRATION_ID, "C-shared")
+      deleteConversationMapping(INTEGRATION_ID, "C-shared")
     ).resolves.toBe(false);
   });
 
@@ -618,20 +618,20 @@ describe("mapping lifecycle", () => {
     const { acmeId } = await seedParties();
     const members = [
       {
-        slackUserId: "U-me",
+        providerUserId: "U-me",
         name: "Me",
         email: "me@our-company.example",
         isExternal: false,
       },
       {
-        slackUserId: "U-alice",
+        providerUserId: "U-alice",
         name: "Alice External",
         email: "alice@acme.example",
         isExternal: true,
       },
     ];
 
-    await upsertSlackConversationMapping({
+    await upsertConversationMapping({
       integrationId: INTEGRATION_ID,
       conversationId: "C-shared",
       kind: "shared_channel",
@@ -640,18 +640,18 @@ describe("mapping lifecycle", () => {
       members,
     });
 
-    const mapping = await prisma.slackConversationMapping.findFirstOrThrow({
+    const mapping = await prisma.conversationMapping.findFirstOrThrow({
       where: { integrationId: INTEGRATION_ID, conversationId: "C-shared" },
       select: { id: true },
     });
     expect(
-      await prisma.slackConversationMember.count({
+      await prisma.conversationMember.count({
         where: { mappingId: mapping.id },
       })
     ).toBe(2);
 
     // An empty snapshot is a genuine empty conversation and replaces the rows.
-    await upsertSlackConversationMapping({
+    await upsertConversationMapping({
       integrationId: INTEGRATION_ID,
       conversationId: "C-shared",
       kind: "shared_channel",
@@ -660,13 +660,13 @@ describe("mapping lifecycle", () => {
       members: [],
     });
     expect(
-      await prisma.slackConversationMember.count({
+      await prisma.conversationMember.count({
         where: { mappingId: mapping.id },
       })
     ).toBe(0);
 
     // No snapshot means the lookup failed: the existing rows must survive.
-    await upsertSlackConversationMapping({
+    await upsertConversationMapping({
       integrationId: INTEGRATION_ID,
       conversationId: "C-shared",
       kind: "shared_channel",
@@ -674,7 +674,7 @@ describe("mapping lifecycle", () => {
       customerId: acmeId,
       members,
     });
-    await upsertSlackConversationMapping({
+    await upsertConversationMapping({
       integrationId: INTEGRATION_ID,
       conversationId: "C-shared",
       kind: "shared_channel",
@@ -682,16 +682,16 @@ describe("mapping lifecycle", () => {
       customerId: acmeId,
     });
     expect(
-      await prisma.slackConversationMember.count({
+      await prisma.conversationMember.count({
         where: { mappingId: mapping.id },
       })
     ).toBe(2);
 
     await expect(
-      deleteSlackConversationMapping(INTEGRATION_ID, "C-shared")
+      deleteConversationMapping(INTEGRATION_ID, "C-shared")
     ).resolves.toBe(true);
     expect(
-      await prisma.slackConversationMember.count({
+      await prisma.conversationMember.count({
         where: { mappingId: mapping.id },
       })
     ).toBe(0);
@@ -716,7 +716,7 @@ describe("mapping lifecycle", () => {
     historyByChannel["C-shared"] = [message(ROOT_TS, "U-alice", "Hello")];
     await syncAt("2026-02-01T12:00:00Z");
 
-    const first = await prisma.slackMessage.findFirstOrThrow({
+    const first = await prisma.conversationMessage.findFirstOrThrow({
       where: { integrationId: INTEGRATION_ID },
     });
     expect(first.authorContactId).not.toBeNull();
@@ -725,7 +725,7 @@ describe("mapping lifecycle", () => {
 
     // Cleared immediately, so the detail page cannot show the previous
     // customer's contact while waiting for the rescan.
-    const cleared = await prisma.slackMessage.findFirstOrThrow({
+    const cleared = await prisma.conversationMessage.findFirstOrThrow({
       where: { integrationId: INTEGRATION_ID },
     });
     expect(cleared.authorContactId).toBeNull();
@@ -734,7 +734,7 @@ describe("mapping lifecycle", () => {
     const second = await syncAt("2026-02-02T12:00:00Z");
     expect(second.status).toBe("success");
 
-    const messages = await prisma.slackMessage.findMany({
+    const messages = await prisma.conversationMessage.findMany({
       where: { integrationId: INTEGRATION_ID },
       include: { mapping: true, authorContact: true },
     });
@@ -751,19 +751,19 @@ describe("credential identity changes", () => {
     const { acmeId } = await seedParties();
     await mapConversation("C-shared", acmeId);
 
-    const mapping = await prisma.slackConversationMapping.findFirstOrThrow({
+    const mapping = await prisma.conversationMapping.findFirstOrThrow({
       where: { integrationId: INTEGRATION_ID, conversationId: "C-shared" },
       select: { id: true },
     });
 
-    await prisma.slackMessage.create({
+    await prisma.conversationMessage.create({
       data: {
         integrationId: INTEGRATION_ID,
         externalSourceId: `C-shared:${ROOT_TS}`,
         mappingId: mapping.id,
         authorId: "U-alice",
         authorIsExternal: true,
-        threadRootTs: ROOT_TS,
+        threadRootId: ROOT_TS,
         sentAt: new Date("2026-01-15T10:00:00Z"),
         direction: "received",
       },
@@ -819,8 +819,8 @@ describe("credential identity changes", () => {
 
     await reconnect();
 
-    expect(await countSlackConversationMappings(INTEGRATION_ID)).toBe(0);
-    expect(await prisma.slackMessage.count({ where: { integrationId: INTEGRATION_ID } })).toBe(0);
+    expect(await countConversationMappings(INTEGRATION_ID)).toBe(0);
+    expect(await prisma.conversationMessage.count({ where: { integrationId: INTEGRATION_ID } })).toBe(0);
     const token = await findToken(INTEGRATION_ID);
     expect(token?.metadata["teamId"]).toBe("T2");
   });
@@ -831,8 +831,8 @@ describe("credential identity changes", () => {
 
     await reconnect();
 
-    expect(await countSlackConversationMappings(INTEGRATION_ID)).toBe(0);
-    expect(await prisma.slackMessage.count({ where: { integrationId: INTEGRATION_ID } })).toBe(0);
+    expect(await countConversationMappings(INTEGRATION_ID)).toBe(0);
+    expect(await prisma.conversationMessage.count({ where: { integrationId: INTEGRATION_ID } })).toBe(0);
     const token = await findToken(INTEGRATION_ID);
     expect(token?.metadata["userId"]).toBe("U-other");
   });
@@ -843,8 +843,8 @@ describe("credential identity changes", () => {
 
     await reconnect();
 
-    expect(await countSlackConversationMappings(INTEGRATION_ID)).toBe(1);
-    expect(await prisma.slackMessage.count({ where: { integrationId: INTEGRATION_ID } })).toBe(1);
+    expect(await countConversationMappings(INTEGRATION_ID)).toBe(1);
+    expect(await prisma.conversationMessage.count({ where: { integrationId: INTEGRATION_ID } })).toBe(1);
   });
 });
 
