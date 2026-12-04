@@ -112,11 +112,13 @@ Conversations page, and only those conversations are read. Every message in a
 mapped conversation is attributed to that customer, with a best-effort contact
 match for the external author when the provider exposes their email. Slack
 offers shared channels, Connect DMs and group DMs; Teams offers shared and
-private channels plus 1:1/group chats, and only when at least one human
-participant is external to the connection's tenant. A Teams private channel is
-the lock-icon channel with its own membership roster, offered only when the
-authorizing teammate is a member of it. A General channel inside a team whose
-privacy is Private is still a standard channel and remains out of scope.
+private channels, standard channels inside private teams, plus 1:1/group chats,
+and only when at least one human participant is external to the connection's
+tenant. A Teams private channel is the lock-icon channel with its own membership
+roster, offered only when the authorizing teammate is a member of it. A standard
+channel is offered only when its parent team's visibility is Private and it has
+an external member; a public-team standard channel (including General in a public
+team) remains out of scope.
 
 The two shapes are stored separately rather than in one generic message table.
 Email has its own rows and address-participant rows; conversation providers have
@@ -130,7 +132,8 @@ its member snapshot, and a thread-grouped timeline of the latest stored
 messages, with an explicit notice when older history is outside the loaded
 window. A message the provider reports as deleted keeps its row and author but
 suppresses its body behind a tombstone placeholder. Slack's kind labels remain
-Connect DM / Group DM; Teams shows Direct chat / Group chat.
+Connect DM / Group DM; Teams shows Direct chat / Group chat, plus Private channel
+and Private-team channel for its two channel kinds.
 
 ## 4. Connecting a system
 

@@ -35,7 +35,7 @@ import {
 } from "../../communication/config";
 import { buildConversationAttribution } from "../../communication/attribution";
 import { ProviderHttpError } from "../../sync/errors";
-import { asString } from "../http";
+import { asRecord, asString } from "../http";
 import {
   channelMessagesUrl,
   channelRepliesUrl,
@@ -45,6 +45,7 @@ import {
   TEAMS_MESSAGE_HEADERS,
   TeamsUserCache,
   teamsSession,
+  teamUrl,
 } from "./api";
 import {
   listConversationMembers,
@@ -127,6 +128,7 @@ export const teamsCommunicationHandler: SyncHandler = {
     const processedRoots = new Set<string>();
     let trackedCapHit = false;
     let permissionSkip = false;
+    let standardVisibilitySkip = false;
     let attempted = 0;
     let succeeded = 0;
     let permissionFailures = 0;
@@ -278,6 +280,38 @@ export const teamsCommunicationHandler: SyncHandler = {
           `[teams] Skipping conversation with unrecognised id ${mapping.conversationId}`
         );
         continue;
+      }
+
+      // A standard channel is only ingestible while its parent team stays
+      // private. Re-check at sync time so a team that became public does not
+      // keep feeding a mapping a human could not have chosen. A 403/404 is the
+      // same warning-only skip: one disappeared mapping must not fail the run.
+      if (
+        key.kind === "channel" &&
+        mapping.conversationKind === "standard_channel"
+      ) {
+        try {
+          const team = asRecord(await session.getJson(teamUrl(key.teamId)));
+          if (asString(team?.["visibility"]) !== "private") {
+            standardVisibilitySkip = true;
+            console.warn(
+              `[teams] Skipping standard channel ${mapping.conversationId}: parent team is no longer private`
+            );
+            continue;
+          }
+        } catch (error) {
+          if (
+            error instanceof ProviderHttpError &&
+            (error.status === 403 || error.status === 404)
+          ) {
+            standardVisibilitySkip = true;
+            console.warn(
+              `[teams] Skipping standard channel ${mapping.conversationId}: ${error.message}`
+            );
+            continue;
+          }
+          throw error;
+        }
       }
 
       attempted += 1;
@@ -448,7 +482,7 @@ export const teamsCommunicationHandler: SyncHandler = {
     yield {
       object: "conversationMessage",
       records: [],
-      complete: !truncated && !trackedCapHit && !permissionSkip,
+      complete: !truncated && !trackedCapHit && !permissionSkip && !standardVisibilitySkip,
     };
   },
 

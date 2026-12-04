@@ -11,15 +11,19 @@
  *   - a **shared channel** (`membershipType === "shared"`);
  *   - a **private channel** (`membershipType === "private"`) the authorizing
  *     user is a member of;
+ *   - a **standard channel** (`membershipType === "standard"`) whose parent team
+ *     is private and which has an external member;
  *   - a **1:1 or group chat**;
  *
  * and only when at least one human participant is external to the connection's
  * tenant (`tenantId` differs from the token's `tid`, or the member is a guest).
- * Standard channels are deliberately out of scope. A conversation whose members
- * cannot be resolved is not offered: fail closed rather than guess.
+ * A standard channel in a public (or `hiddenMembership`) team is never offered.
+ * A conversation whose members cannot be resolved is not offered: fail closed
+ * rather than guess.
  *
- * Shared channels use `/allMembers` because it adds indirect cross-tenant
- * members; private channels have only direct members and use `/members`.
+ * Shared and standard channels use `/allMembers`, which adds indirect
+ * cross-tenant members; private channels have only direct members and use
+ * `/members`.
  *
  * Associated teams are read from `/me/teamwork/associatedTeams`, not
  * `/me/joinedTeams`, so the host team of a cross-tenant shared channel is
@@ -333,7 +337,9 @@ async function collectTeamChannels(
 
     if (
       channelName !== undefined &&
-      (membershipType === "shared" || membershipType === "private")
+      (membershipType === "shared" ||
+        membershipType === "private" ||
+        membershipType === "standard")
     ) {
       resolved.push({ channelId, channelName, membershipType });
     }
@@ -357,6 +363,12 @@ async function channelDescriptor(
 ): Promise<TeamsConversationDescriptor | undefined> {
   args.stats.channels += 1;
   const isPrivate = args.membershipType === "private";
+  const isStandard = args.membershipType === "standard";
+  const conversationKind: ConversationKind = isPrivate
+    ? "private_channel"
+    : isStandard
+      ? "standard_channel"
+      : "shared_channel";
   const session = teamsSession(ctx);
   const members = await fetchConversationMembers(
     session,
@@ -364,7 +376,7 @@ async function channelDescriptor(
     {
       ...(args.tenantId === undefined ? {} : { tenantId: args.tenantId }),
       guard: args.guard,
-      ...(isPrivate ? { resolveGuest: true } : {}),
+      ...(isPrivate || isStandard ? { resolveGuest: true } : {}),
     }
   );
   // `undefined` is a failed lookup. Do not offer a conversation that cannot be
@@ -386,7 +398,7 @@ async function channelDescriptor(
 
   return {
     conversationId: channelConversationId(args.teamId, args.channelId),
-    conversationKind: isPrivate ? "private_channel" : "shared_channel",
+    conversationKind,
     label: prefix,
     ...(isPrivate ? { isPrivate: true } : {}),
     isMember: true,
@@ -498,21 +510,36 @@ export async function listEligibleConversations(
 
     stats.teams += 1;
 
-    if (teamName === undefined) {
+    const hasStandardChannel = channels.some(
+      (channel) => channel.membershipType === "standard"
+    );
+    let teamVisibility: string | undefined;
+    let teamDetailDenied = false;
+    if (teamName === undefined || hasStandardChannel) {
       try {
         const teamBody = asRecord(await session.getJson(teamUrl(teamId)));
-        teamName = asString(teamBody?.["displayName"]);
+        teamName ??= asString(teamBody?.["displayName"]);
+        teamVisibility = asString(teamBody?.["visibility"]);
       } catch (error) {
         if (!isUnreadable(error)) throw error;
+        // Only standard channels depend on the parent team. A denied team read
+        // is counted once and skips those channels; shared/private channels and
+        // chats in the same run keep going.
+        if (hasStandardChannel) {
+          teamDetailDenied = true;
+          stats.denied += 1;
+        }
       }
     }
 
     for (const channel of channels) {
       const { channelId, channelName, membershipType } = channel;
-      if (
-        channelName === undefined ||
-        (membershipType !== "shared" && membershipType !== "private")
-      ) {
+      if (channelName === undefined) continue;
+      if (membershipType === "standard") {
+        // Standard channels are eligible only inside a private team. A missing
+        // visibility fails closed; `hiddenMembership` is not `private`.
+        if (teamDetailDenied || teamVisibility !== "private") continue;
+      } else if (membershipType !== "shared" && membershipType !== "private") {
         continue;
       }
 
@@ -616,19 +643,20 @@ export async function listConversationMembers(
   const session = teamsSession(ctx);
   const tenantId = ctx.metadata["tid"]?.trim();
   const counter = makeGuard();
+  const isPrivate = conversationKind === "private_channel";
+  const isStandard = conversationKind === "standard_channel";
   const url =
     key.kind === "channel"
-      ? // Private channels have direct members only; default new or unknown
-        // mappings to `allMembers`, which is the backward-compatible shared path.
-        channelMembersUrl(key.teamId, key.channelId, {
-          direct: conversationKind === "private_channel",
-        })
+      ? // Private channels have direct members only; standard and shared
+        // channels use `allMembers`. Unknown kinds default to `allMembers`,
+        // which is the backward-compatible shared path.
+        channelMembersUrl(key.teamId, key.channelId, { direct: isPrivate })
       : chatMembersUrl(key.chatId);
 
   return fetchConversationMembers(session, url, {
     ...(tenantId === undefined || tenantId === "" ? {} : { tenantId }),
     guard: counter.guard,
-    ...(conversationKind === "private_channel" ? { resolveGuest: true } : {}),
+    ...(isPrivate || isStandard ? { resolveGuest: true } : {}),
   });
 }
 
@@ -664,10 +692,16 @@ export async function validateConversationForMapping(
         return { ok: false, error: "Microsoft Teams returned no channel details" };
       }
       const membershipType = asString(raw["membershipType"]);
-      if (membershipType !== "shared" && membershipType !== "private") {
+      const isStandard = membershipType === "standard";
+      if (
+        membershipType !== "shared" &&
+        membershipType !== "private" &&
+        !isStandard
+      ) {
         return {
           ok: false,
-          error: "Only shared or private channels are eligible in this version.",
+          error:
+            "Only shared, private, and private-team standard channels are eligible in this version.",
         };
       }
 
@@ -677,11 +711,30 @@ export async function validateConversationForMapping(
       }
 
       let teamName: string | undefined;
+      let teamVisibility: string | undefined;
       try {
         const team = asRecord(await session.getJson(teamUrl(key.teamId)));
         teamName = asString(team?.["displayName"]);
+        teamVisibility = asString(team?.["visibility"]);
       } catch (error) {
         if (!isUnreadable(error)) throw error;
+        // A denied team read only rejects a standard channel; a shared or
+        // private channel does not depend on the parent team's visibility.
+        if (isStandard) {
+          return {
+            ok: false,
+            error:
+              "Microsoft Teams could not confirm this standard channel's team is private.",
+          };
+        }
+      }
+
+      if (isStandard && teamVisibility !== "private") {
+        return {
+          ok: false,
+          error:
+            "Standard channels are eligible only inside a private team.",
+        };
       }
 
       const descriptor = await channelDescriptor(ctx, {
@@ -697,8 +750,9 @@ export async function validateConversationForMapping(
       return descriptor === undefined
         ? {
             ok: false,
-            error:
-              "This conversation is not eligible: it is not a shared or private channel with an external person.",
+            error: isStandard
+              ? "This conversation is not eligible: a standard channel needs a private parent team and an external person."
+              : "This conversation is not eligible: it is not a shared or private channel with an external person.",
           }
         : { ok: true, conversation: descriptor };
     }

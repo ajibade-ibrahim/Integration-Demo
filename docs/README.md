@@ -106,18 +106,23 @@ A few honest details behind that table:
 - **Slack and Teams read only mapped conversations.** Both connections use a
   user token (never a bot), so they see exactly what the authorizing teammate can
   see. Slack offers shared channels, Connect DMs, and group DMs with an external
-  person; Teams offers shared and private channels plus 1:1/group chats with at
-  least one external participant. A Teams private channel is the lock-icon
-  channel with its own membership roster, offered only when the authorizing
-  teammate is a member of it and it has an external human participant. A
-  General channel inside a private team is a standard channel and is not
-  offered. Private channels need no new consent or scopes. Nothing is ingested
-  until a conversation is mapped to a customer. Teams requires admin consent,
-  and some tenants must approve `ChannelMessage.Read.All` as a protected API.
+  person; Teams offers shared and private channels, standard channels inside
+  private teams, plus 1:1/group chats with at least one external participant. A
+  Teams private channel is the lock-icon channel with its own membership roster,
+  offered only when the authorizing teammate is a member of it and it has an
+  external human participant. A standard channel is offered only when its parent
+  team's visibility is Private and it has an external member; a public-team
+  standard channel (including General in a public team) is not offered. Neither
+  the private-team standard channel nor the private channel needs new consent or
+  scopes. Nothing is ingested until a conversation is mapped to a customer.
+  Teams requires admin consent, and some tenants must approve
+  `ChannelMessage.Read.All` as a protected API.
 - **Manual Teams smoke test.** With a consented Microsoft 365 tenant and
   `TEAMS_CLIENT_ID`/`TEAMS_CLIENT_SECRET` set: connect, confirm a shared channel,
-  a private channel with an external guest, and a chat with an external person
-  are offered, map them, run a sync, check the
+  a private channel with an external guest, a standard channel inside a private
+  team with an external member, and a chat with an external person are offered;
+  confirm the same standard channel inside a public team is not offered. Map
+  them, run a sync, check the
   Conversations tab and detail attribution, edit one message and re-sync, delete
   one message and confirm the "Message deleted in Microsoft Teams" placeholder,
   then disconnect. Missing admin consent or protected-API approval is expected to

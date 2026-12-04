@@ -10,6 +10,7 @@ import {
   pagedGraphValues,
   TEAMS_MESSAGE_HEADERS,
   teamsSession,
+  teamUrl,
 } from "@/core/providers/teams/api";
 import { ProviderHttpError } from "@/core/sync/errors";
 import type { SessionContext } from "@/core/providers/http";
@@ -36,6 +37,10 @@ afterAll(() => {
 });
 
 describe("Teams Graph URLs", () => {
+  it("requests team visibility for the private-team standard-channel rule", () => {
+    expect(teamUrl("team")).toContain("$select=id,displayName,visibility");
+  });
+
   it("clamps $top to 50 even when the shared page size is larger", () => {
     expect(channelMessagesUrl("team", "channel", { top: 500 })).toContain(
       "$top=50"

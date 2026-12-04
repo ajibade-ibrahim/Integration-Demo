@@ -37,6 +37,12 @@ export function conversationKindLabel(
         // Slack does not emit this kind; its private channels are stored as
         // `shared_channel`. Keep a label so exhaustive typing stays honest.
         return { singular: "Private channel", plural: "Private channels" };
+      case "standard_channel":
+        // Slack never emits this Teams-only kind. Keep the switch exhaustive.
+        return {
+          singular: "Private-team channel",
+          plural: "Private-team channels",
+        };
       case "direct_chat":
         return { singular: "Connect DM", plural: "Connect DMs" };
       case "group_chat":
@@ -49,6 +55,11 @@ export function conversationKindLabel(
       return { singular: "Shared channel", plural: "Shared channels" };
     case "private_channel":
       return { singular: "Private channel", plural: "Private channels" };
+    case "standard_channel":
+      return {
+        singular: "Private-team channel",
+        plural: "Private-team channels",
+      };
     case "direct_chat":
       return { singular: "Direct chat", plural: "Direct chats" };
     case "group_chat":
@@ -65,11 +76,15 @@ export interface ConversationKindFilter {
 export function conversationKindFilters(
   providerName: string | undefined
 ): ConversationKindFilter[] {
-  // Slack does not emit `private_channel`, so showing that chip for Slack would
-  // offer a filter that can never match. The all-providers and Teams views keep
-  // it because Teams can produce it.
+  // Slack emits neither `private_channel` nor `standard_channel`, so showing
+  // those chips for Slack would offer a filter that can never match. The
+  // all-providers and Teams views keep them because Teams can produce both.
+  const slackOnlyKinds = new Set<ConversationKind>([
+    "private_channel",
+    "standard_channel",
+  ]);
   const kinds = CONVERSATION_KINDS.filter(
-    (kind) => kind !== "private_channel" || providerName !== "slack"
+    (kind) => providerName !== "slack" || !slackOnlyKinds.has(kind)
   );
 
   return [

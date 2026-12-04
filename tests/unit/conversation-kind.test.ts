@@ -25,6 +25,32 @@ describe("conversation kind filters", () => {
     ).not.toContain("private_channel");
   });
 
+  it("includes private-team standard channels for Teams and the all-provider view", () => {
+    expect(
+      conversationKindFilters("teams").map((filter) => filter.kind)
+    ).toContain("standard_channel");
+    expect(
+      conversationKindFilters(undefined).map((filter) => filter.kind)
+    ).toContain("standard_channel");
+    expect(
+      conversationKindFilters("slack").map((filter) => filter.kind)
+    ).not.toContain("standard_channel");
+  });
+
+  it("labels a private-team standard channel for Teams and does not claim it for Slack", () => {
+    expect(conversationKindLabel("teams", "standard_channel")).toEqual({
+      singular: "Private-team channel",
+      plural: "Private-team channels",
+    });
+    expect(teamsConversationAdapter.kindLabels["standard_channel"]).toEqual({
+      singular: "Private-team channel",
+      plural: "Private-team channels",
+    });
+    expect(
+      slackConversationAdapter.kindLabels["standard_channel"]
+    ).toBeUndefined();
+  });
+
   it("labels a private channel for Teams and does not claim it for Slack", () => {
     expect(conversationKindLabel("teams", "private_channel")).toEqual({
       singular: "Private channel",

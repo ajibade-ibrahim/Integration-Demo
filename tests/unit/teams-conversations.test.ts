@@ -66,6 +66,19 @@ const MEMBERS: Record<string, unknown[]> = {
     { userId: "me", displayName: "Me", tenantId: "T1", roles: [] },
     { userId: "bob", displayName: "Bob", tenantId: "T1", roles: [] },
   ],
+  "teams/teamA/channels/chanStandard/allMembers": [
+    { userId: "me", displayName: "Me", tenantId: "T1", roles: [] },
+    {
+      userId: "carol",
+      displayName: "Carol Guest",
+      tenantId: "T1",
+      roles: ["guest"],
+    },
+  ],
+  "teams/teamA/channels/chanStandardInternal/allMembers": [
+    { userId: "me", displayName: "Me", tenantId: "T1", roles: [] },
+    { userId: "bob", displayName: "Bob", tenantId: "T1", roles: [] },
+  ],
   [`chats/${ENCODED_CHAT_ID}/members`]: [
     { userId: "me", displayName: "Me", tenantId: "T1", roles: [] },
     {
@@ -208,6 +221,15 @@ function serveListing(): void {
       })
     ),
     teamChannelsHandler(CHANNELS),
+    // The default fixture team is public, so its standard channel stays
+    // excluded. Standard-channel tests override this with visibility: private.
+    http.get(`${API}/teams/teamA`, () =>
+      HttpResponse.json({
+        id: "teamA",
+        displayName: "Team A",
+        visibility: "public",
+      })
+    ),
     http.get(`${API}/me/chats`, () => HttpResponse.json({ value: CHATS })),
     // Private-channel member resolution falls back to directory userType.
     http.get(`${API}/users/me`, () =>
@@ -329,6 +351,228 @@ describe("Microsoft Teams eligibility", () => {
         conversationKind: "private_channel",
       }),
     ]);
+  });
+
+  it("offers a private-team standard channel through /allMembers", async () => {
+    serveListing();
+    let directRequested = false;
+    let allMembersRequested = false;
+    server.use(
+      http.get(`${API}/teams/teamA`, () =>
+        HttpResponse.json({
+          id: "teamA",
+          displayName: "Team A",
+          visibility: "private",
+        })
+      ),
+      teamChannelsHandler([
+        {
+          id: "chanStandard",
+          displayName: "General",
+          membershipType: "standard",
+        },
+      ]),
+      http.get(`${API}/teams/teamA/channels/chanStandard/allMembers`, () => {
+        allMembersRequested = true;
+        return HttpResponse.json({
+          value: MEMBERS["teams/teamA/channels/chanStandard/allMembers"],
+        });
+      }),
+      http.get(`${API}/teams/teamA/channels/chanStandard/members`, () => {
+        directRequested = true;
+        return HttpResponse.json({ value: [] });
+      }),
+      http.get(`${API}/me/chats`, () => HttpResponse.json({ value: [] }))
+    );
+
+    const conversations = await listEligibleConversations(ctx());
+
+    expect(allMembersRequested).toBe(true);
+    expect(directRequested).toBe(false);
+    expect(conversations).toEqual([
+      expect.objectContaining({
+        conversationId: "channel:teamA:chanStandard",
+        conversationKind: "standard_channel",
+        label: "Team A / General",
+        memberCount: 2,
+      }),
+    ]);
+    // Only an actual private channel carries the lock badge.
+    expect(conversations[0]?.isPrivate).toBeUndefined();
+  });
+
+  it("does not offer a public-team standard channel even with an external guest", async () => {
+    serveListing();
+    server.use(
+      teamChannelsHandler([
+        {
+          id: "chanStandard",
+          displayName: "General",
+          membershipType: "standard",
+        },
+      ]),
+      http.get(`${API}/me/chats`, () => HttpResponse.json({ value: [] }))
+    );
+
+    await expect(listEligibleConversations(ctx())).resolves.toEqual([]);
+  });
+
+  it("does not offer a private-team standard channel with no external member", async () => {
+    serveListing();
+    server.use(
+      http.get(`${API}/teams/teamA`, () =>
+        HttpResponse.json({
+          id: "teamA",
+          displayName: "Team A",
+          visibility: "private",
+        })
+      ),
+      teamChannelsHandler([
+        {
+          id: "chanStandardInternal",
+          displayName: "General",
+          membershipType: "standard",
+        },
+      ]),
+      http.get(
+        `${API}/teams/teamA/channels/chanStandardInternal/allMembers`,
+        () =>
+          HttpResponse.json({
+            value:
+              MEMBERS[
+                "teams/teamA/channels/chanStandardInternal/allMembers"
+              ],
+          })
+      ),
+      http.get(`${API}/me/chats`, () => HttpResponse.json({ value: [] }))
+    );
+
+    await expect(listEligibleConversations(ctx())).resolves.toEqual([]);
+  });
+
+  it("skips standard channels when the parent team is denied but keeps shared channels", async () => {
+    serveListing();
+    server.use(
+      http.get(`${API}/teams/teamA`, () =>
+        HttpResponse.json({ error: { code: "Forbidden" } }, { status: 403 })
+      ),
+      teamChannelsHandler([
+        {
+          id: "chanStandard",
+          displayName: "General",
+          membershipType: "standard",
+        },
+        {
+          id: "chanShared",
+          displayName: "Shared External",
+          membershipType: "shared",
+        },
+      ]),
+      http.get(`${API}/me/chats`, () => HttpResponse.json({ value: [] }))
+    );
+
+    const conversations = await listEligibleConversations(ctx());
+
+    expect(conversations.map((conversation) => conversation.conversationId)).toEqual([
+      "channel:teamA:chanShared",
+    ]);
+  });
+
+  it("resolves a standard-channel guest through directory userType when the member payload has no guest signal", async () => {
+    serveListing();
+    server.use(
+      http.get(`${API}/teams/teamA`, () =>
+        HttpResponse.json({
+          id: "teamA",
+          displayName: "Team A",
+          visibility: "private",
+        })
+      ),
+      teamChannelsHandler([
+        {
+          id: "chanStandardSignal",
+          displayName: "General",
+          membershipType: "standard",
+        },
+      ]),
+      http.get(
+        `${API}/teams/teamA/channels/chanStandardSignal/allMembers`,
+        () =>
+          // The guest carries the host tenant id and no guest role, so only the
+          // directory userType can prove it is external.
+          HttpResponse.json({
+            value: [
+              { userId: "me", displayName: "Me", tenantId: "T1", roles: [] },
+              {
+                userId: "dave",
+                displayName: "Dave Guest",
+                tenantId: "T1",
+                roles: [],
+              },
+            ],
+          })
+      ),
+      http.get(`${API}/users/me`, () =>
+        HttpResponse.json({ id: "me", userType: "Member" })
+      ),
+      http.get(`${API}/users/dave`, () =>
+        HttpResponse.json({ id: "dave", userType: "Guest" })
+      ),
+      http.get(`${API}/me/chats`, () => HttpResponse.json({ value: [] }))
+    );
+
+    const conversations = await listEligibleConversations(ctx());
+
+    expect(conversations).toEqual([
+      expect.objectContaining({
+        conversationId: "channel:teamA:chanStandardSignal",
+        conversationKind: "standard_channel",
+      }),
+    ]);
+  });
+
+  it("accepts a private-team standard channel and rejects a public-team one at save time", async () => {
+    serveListing();
+    server.use(
+      http.get(`${API}/teams/teamA/channels/chanStandard`, () =>
+        HttpResponse.json({
+          id: "chanStandard",
+          displayName: "General",
+          membershipType: "standard",
+        })
+      ),
+      http.get(`${API}/teams/teamA`, () =>
+        HttpResponse.json({
+          id: "teamA",
+          displayName: "Team A",
+          visibility: "private",
+        })
+      )
+    );
+
+    await expect(
+      validateConversationForMapping(ctx(), "channel:teamA:chanStandard")
+    ).resolves.toMatchObject({
+      ok: true,
+      conversation: {
+        conversationId: "channel:teamA:chanStandard",
+        conversationKind: "standard_channel",
+      },
+    });
+
+    server.use(
+      http.get(`${API}/teams/teamA`, () =>
+        HttpResponse.json({
+          id: "teamA",
+          displayName: "Team A",
+          visibility: "public",
+        })
+      )
+    );
+
+    await expect(
+      validateConversationForMapping(ctx(), "channel:teamA:chanStandard")
+    ).resolves.toMatchObject({ ok: false });
   });
 
   it("accepts a private channel and rejects a standard channel at save time", async () => {

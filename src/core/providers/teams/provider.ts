@@ -2,9 +2,10 @@
  * Microsoft Teams provider definition (Microsoft Graph v1.0).
  *
  * Delegated, user-token only. The connection reads exactly the conversations
- * the authorizing teammate can see — shared and private channels plus chats
- * with at least one external participant — and nothing else. That is the privacy
- * model, the same one Slack uses.
+ * the authorizing teammate can see — shared channels, private channels, standard
+ * channels inside private teams, and chats with at least one external
+ * participant — and nothing else. That is the privacy model, the same one Slack
+ * uses.
  *
  * Teams is a separate Entra app registration from Outlook. It needs its own
  * admin-consented Graph permissions (`ChannelMessage.Read.All` is the one most
@@ -119,7 +120,7 @@ export const teamsProvider: ProviderDefinition = {
   name: TEAMS_PROVIDER_NAME,
   label: "Microsoft Teams",
   description:
-    "Read shared-channel, private-channel, and chat conversations with external people, attributed to the customers you map them to.",
+    "Read shared-channel, private-channel, private-team standard-channel, and chat conversations with external people, attributed to the customers you map them to.",
 
   auth: {
     kind: "oauth",

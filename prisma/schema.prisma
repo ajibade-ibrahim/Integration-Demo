@@ -466,7 +466,7 @@ model ConversationMapping {
 
   /// Provider conversation id: a Slack channel id, or a Teams channel/chat key.
   conversationId   String
-  /// ConversationKind: shared_channel | private_channel | direct_chat | group_chat.
+  /// ConversationKind: shared_channel | private_channel | standard_channel | direct_chat | group_chat.
   conversationKind String
   /// Human-readable snapshot used by the conversation list. A provider-side
   /// rename is not reflected until the mapping is refreshed; that is deliberate.

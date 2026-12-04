@@ -8,7 +8,7 @@
  * complete-pass watermark.
  */
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 
@@ -52,6 +52,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   server.resetHandlers();
+  vi.restoreAllMocks();
 });
 
 afterAll(async () => {
@@ -433,6 +434,174 @@ describe("a Microsoft Teams communication sync", () => {
     expect(
       members.find((member) => member.providerUserId === "carol")
     ).toMatchObject({ name: "Carol Guest", isExternal: true });
+  });
+
+  it("syncs a private-team standard channel through /allMembers", async () => {
+    await connect();
+    const acmeId = await seedParties();
+    await upsertConversationMapping({
+      integrationId: INTEGRATION_ID,
+      conversationId: "channel:teamA:chanStandard",
+      kind: "standard_channel",
+      label: "Acme Team / General",
+      customerId: acmeId,
+    });
+
+    let directMembersRequested = false;
+    let allMembersRequested = false;
+    const standardRoot = message("s1", "me", "Standard internal note", {
+      created: "2026-01-20T10:00:00Z",
+    });
+    const standardReplies = [
+      message("sr1", "carol", "Standard reply from guest", {
+        created: "2026-01-21T10:00:00Z",
+        replyToId: "s1",
+      }),
+    ];
+
+    server.use(
+      http.get(`${GRAPH}/teams/teamA`, () =>
+        json({ id: "teamA", displayName: "Acme Team", visibility: "private" })
+      ),
+      http.get(`${GRAPH}/users/me`, () =>
+        json({
+          id: "me",
+          displayName: "Me",
+          mail: "me@our-company.example",
+        })
+      ),
+      http.get(`${GRAPH}/users/carol`, () =>
+        HttpResponse.json({ error: { code: "Forbidden" } }, { status: 403 })
+      ),
+      http.get(`${GRAPH}/teams/teamA/channels/chanStandard/messages`, () =>
+        json({ value: [standardRoot] })
+      ),
+      http.get(
+        `${GRAPH}/teams/teamA/channels/chanStandard/messages/s1/replies`,
+        () => json({ value: standardReplies })
+      ),
+      http.get(`${GRAPH}/teams/teamA/channels/chanStandard/allMembers`, () => {
+        allMembersRequested = true;
+        return json({
+          value: [
+            { userId: "me", displayName: "Me", tenantId: TENANT, roles: [] },
+            {
+              userId: "carol",
+              displayName: "Carol Guest",
+              tenantId: TENANT,
+              roles: ["guest"],
+            },
+          ],
+        });
+      }),
+      http.get(`${GRAPH}/teams/teamA/channels/chanStandard/members`, () => {
+        directMembersRequested = true;
+        return json({ value: [] });
+      })
+    );
+
+    const result = await syncAt("2026-02-01T12:00:00Z");
+
+    expect(result.status).toBe("success");
+    expect(result.recordCounts.conversationMessage).toBe(2);
+    expect(allMembersRequested).toBe(true);
+    expect(directMembersRequested).toBe(false);
+
+    const mapping = await prisma.conversationMapping.findUniqueOrThrow({
+      where: {
+        integrationId_conversationId: {
+          integrationId: INTEGRATION_ID,
+          conversationId: "channel:teamA:chanStandard",
+        },
+      },
+    });
+    expect(mapping.conversationKind).toBe("standard_channel");
+
+    const rows = await prisma.conversationMessage.findMany({
+      where: { integrationId: INTEGRATION_ID },
+      orderBy: { externalSourceId: "asc" },
+    });
+    expect(rows.map((row) => row.externalSourceId)).toEqual([
+      "channel:teamA:chanStandard:s1",
+      "channel:teamA:chanStandard:s1:reply:sr1",
+    ]);
+
+    const reply = rows.find((row) => row.externalSourceId.endsWith(":reply:sr1"));
+    expect(reply).toMatchObject({
+      authorId: "carol",
+      authorName: "Carol Guest",
+      authorIsExternal: true,
+      threadRootId: "s1",
+      direction: "received",
+    });
+
+    const members = await prisma.conversationMember.findMany({
+      where: { integrationId: INTEGRATION_ID },
+      orderBy: { providerUserId: "asc" },
+    });
+    expect(
+      members.find((member) => member.providerUserId === "carol")
+    ).toMatchObject({ name: "Carol Guest", isExternal: true });
+  });
+
+  it("skips a standard mapping whose team became public and withholds completeness", async () => {
+    await connect();
+    const acmeId = await seedParties();
+    await upsertConversationMapping({
+      integrationId: INTEGRATION_ID,
+      conversationId: "channel:teamA:chanA",
+      kind: "shared_channel",
+      label: "Acme Team / Support",
+      customerId: acmeId,
+    });
+    await upsertConversationMapping({
+      integrationId: INTEGRATION_ID,
+      conversationId: "channel:teamA:chanStandard",
+      kind: "standard_channel",
+      label: "Acme Team / General",
+      customerId: acmeId,
+    });
+
+    serveGraph();
+    let standardMessagesRequested = false;
+    server.use(
+      http.get(`${GRAPH}/teams/teamA`, () =>
+        json({ id: "teamA", displayName: "Acme Team", visibility: "public" })
+      ),
+      http.get(`${GRAPH}/teams/teamA/channels/chanStandard/messages`, () => {
+        standardMessagesRequested = true;
+        return json({ value: [] });
+      })
+    );
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const result = await syncAt("2026-02-01T12:00:00Z");
+
+    expect(result.status).toBe("success");
+    expect(standardMessagesRequested).toBe(false);
+    expect(result.recordCounts.conversationMessage).toBeGreaterThan(0);
+    expect(
+      warn.mock.calls
+        .map((call) => String(call[0]))
+        .some((line) => line.includes("no longer private"))
+    ).toBe(true);
+
+    // The shared mapping in the same run still processed.
+    const rows = await prisma.conversationMessage.findMany({
+      where: { integrationId: INTEGRATION_ID },
+    });
+    expect(
+      rows.some((row) =>
+        row.externalSourceId.startsWith("channel:teamA:chanA:")
+      )
+    ).toBe(true);
+
+    // A skipped standard mapping withholds completeness, so the watermark does
+    // not advance for the run even though another mapping succeeded.
+    const state = await prisma.integrationFunction.findFirstOrThrow({
+      where: { integrationId: INTEGRATION_ID, functionName: "communication" },
+    });
+    expect(state.lastCompleteSyncAt).toBeNull();
   });
 
   it("tombstones a deleted message without deleting the row or its author", async () => {

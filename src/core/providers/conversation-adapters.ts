@@ -46,6 +46,10 @@ export const teamsConversationAdapter: ConversationProviderAdapter = {
   kindLabels: {
     shared_channel: { singular: "Shared channel", plural: "Shared channels" },
     private_channel: { singular: "Private channel", plural: "Private channels" },
+    standard_channel: {
+      singular: "Private-team channel",
+      plural: "Private-team channels",
+    },
     direct_chat: { singular: "Direct chat", plural: "Direct chats" },
     group_chat: { singular: "Group chat", plural: "Group chats" },
   },
@@ -53,5 +57,5 @@ export const teamsConversationAdapter: ConversationProviderAdapter = {
   validateConversationForMapping: validateTeamsConversation,
   listConversationMembers: listTeamsMembers,
   emptyCopy:
-    "No eligible Microsoft Teams conversations were found. Only private channels (lock icon), shared channels, and chats with external people are eligible. A General channel in a private team is standard and is not eligible. Private channels the authorizing user is not in are not offered. Check the server log for a discovery summary.",
+    "No eligible Microsoft Teams conversations were found. Only private channels (lock icon), shared channels, private-team standard channels, and chats with external people are eligible. A standard channel is offered only inside a private team and only with an external person; a public-team standard channel (including General in a public team) is not eligible. Private channels the authorizing user is not in are not offered. Check the server log for a discovery summary.",
 };

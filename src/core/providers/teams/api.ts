@@ -81,7 +81,7 @@ export function associatedTeamsUrl(): string {
 
 export function teamUrl(teamId: string): string {
   return graphUrl(
-    `/teams/${encodeURIComponent(teamId)}?$select=id,displayName`
+    `/teams/${encodeURIComponent(teamId)}?$select=id,displayName,visibility`
   );
 }
 
@@ -127,9 +127,10 @@ export function teamChannelsUrl(
 /**
  * Channel membership URL.
  *
- * `allMembers` adds indirect cross-tenant members and is required for shared
- * channels. Private channels have only direct members, so they use the
- * documented `/members` endpoint. Standard channels are out of scope.
+ * `allMembers` adds indirect cross-tenant members and is required for shared and
+ * standard channels. Private channels have only direct members, so they use the
+ * documented `/members` endpoint. Standard channels in public teams are never
+ * offered; the endpoint choice is still `/allMembers` when one is validated.
  *
  * Do not send `$select` here. The collection is typed as `conversationMember`,
  * while `userId`, `email`, and `tenantId` belong to the derived
@@ -327,13 +328,13 @@ export function parseTeamsMember(
 /**
  * The human-member snapshot, or `undefined` when the lookup failed.
  *
- * `resolveGuest` is for private channels, where Graph can return a guest
- * member without the `guest` role or a usable `tenantId`. In that case the
- * directory user type is the remaining authoritative signal: a `Guest` user is
- * external even when the conversation-member payload does not say so. The
- * lookup is per member and is skipped as soon as the member is already known
- * external; failures leave the member as not external rather than discarding
- * the whole list.
+ * `resolveGuest` is for private and private-team standard channels, where Graph
+ * can return a guest member without the `guest` role or a usable `tenantId`. In
+ * that case the directory user type is the remaining authoritative signal: a
+ * `Guest` user is external even when the conversation-member payload does not say
+ * so. The lookup is per member and is skipped as soon as the member is already
+ * known external; failures leave the member as not external rather than
+ * discarding the whole list.
  */
 export async function fetchConversationMembers(
   session: ProviderSession,
@@ -384,9 +385,10 @@ export async function fetchConversationMembers(
     }
 
     // Anonymous shape summary for the one case that is otherwise opaque: a
-    // private-channel member list was readable but produced no external member.
-    // It says whether entries were skipped, whether type lookups resolved, and
-    // whether any resolved as Guest; it never carries ids, names, or content.
+    // private/standard channel member list was readable but produced no external
+    // member. It says whether entries were skipped, whether type lookups
+    // resolved, and whether any resolved as Guest; it never carries ids, names,
+    // or content.
     if (
       args.resolveGuest === true &&
       !truncated &&
@@ -394,7 +396,7 @@ export async function fetchConversationMembers(
       !snapshot.some((member) => member.isExternal)
     ) {
       console.warn(
-        `[teams] private member lookup { raw: ${rawCount}, parsed: ${snapshot.length}, skipped: ${rawCount - snapshot.length}, userTypeChecked: ${userTypeChecked}, userTypeResolved: ${userTypeResolved}, userTypeGuests: ${userTypeGuests}, external: 0 }`
+        `[teams] member lookup { raw: ${rawCount}, parsed: ${snapshot.length}, skipped: ${rawCount - snapshot.length}, userTypeChecked: ${userTypeChecked}, userTypeResolved: ${userTypeResolved}, userTypeGuests: ${userTypeGuests}, external: 0 }`
       );
     }
 
